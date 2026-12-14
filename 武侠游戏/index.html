@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>江湖风云录 · 3D 开放武侠</title>
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="scene"></canvas>
+
+    <!-- 左上角：角色状态 -->
+    <div class="hud panel" id="hero-panel">
+      <div class="hero-top">
+        <div class="portrait" id="portrait">沈</div>
+        <div class="hero-meta">
+          <div class="hero-name" id="hero-name">沈砚</div>
+          <div class="hero-title" id="hero-title">青城派 · 剑客</div>
+          <div class="level-line"><span id="level">Lv.1</span><span id="exp">0 / 100</span></div>
+        </div>
+      </div>
+      <div class="bar hp"><div class="bar-fill" id="hp-fill"></div><span id="hp-text">100 / 100</span></div>
+      <div class="bar mp"><div class="bar-fill" id="mp-fill"></div><span id="mp-text">100 / 100</span></div>
+      <div class="bar energy"><div class="bar-fill" id="energy-fill"></div><span id="energy-text">奥义 0 / 100</span></div>
+      <div class="potion-line">金疮药 <b id="potion-count">2</b> <span>（R 使用）</span></div>
+      <div class="hero-switch" id="hero-switch">
+        <button class="hero-btn active" data-hero="0">1 沈砚</button>
+        <button class="hero-btn" data-hero="1">2 铁霸</button>
+        <button class="hero-btn" data-hero="2">3 柳青影</button>
+      </div>
+    </div>
+
+    <!-- 顶部中间：任务追踪 -->
+    <div class="hud panel quest-panel" id="quest-panel">
+      <div class="quest-label">当前主线</div>
+      <div class="quest-title" id="quest-title">初入江湖</div>
+      <div class="quest-obj" id="quest-obj">前往青溪村村长处打听消息</div>
+      <div class="quest-progress" id="quest-progress"></div>
+      <div class="side-quest" id="side-quest"></div>
+    </div>
+
+    <!-- 右上角：小地图 -->
+    <div class="hud panel map-panel">
+      <canvas id="minimap" width="190" height="190"></canvas>
+      <div class="map-caption">青溪村 · 江湖舆图</div>
+    </div>
+
+    <!-- 底部中间：技能栏 -->
+    <div class="hud panel skill-panel" id="skill-panel">
+      <div class="skill-slot" id="skill-0">
+        <div class="skill-key">J</div>
+        <div class="skill-icon" id="skill-icon-0">剑</div>
+        <div class="cd-mask" id="cd-0"></div>
+        <div class="skill-name" id="skill-name-0">剑气纵横</div>
+      </div>
+      <div class="skill-slot" id="skill-1">
+        <div class="skill-key">K</div>
+        <div class="skill-icon" id="skill-icon-1">宗</div>
+        <div class="cd-mask" id="cd-1"></div>
+        <div class="skill-name" id="skill-name-1">万剑归宗</div>
+      </div>
+      <div class="skill-slot ultimate" id="skill-2">
+        <div class="skill-key">L</div>
+        <div class="skill-icon" id="skill-icon-2">仙</div>
+        <div class="cd-mask" id="cd-2"></div>
+        <div class="skill-name" id="skill-name-2">天外飞仙</div>
+      </div>
+      <div class="skill-tip">左键普攻　·　Q 闪避　·　R 金疮药<br>L 奥义（造成伤害积攒）</div>
+    </div>
+
+    <!-- 左下角：操作提示 -->
+    <div class="hud panel controls-panel">
+      <div><b>WASD</b> 移动　<b>Shift</b> 疾行　<b>空格</b> 跳跃</div>
+      <div><b>右键拖动</b> 转视角　<b>滚轮</b> 远近　<b>E</b> 对话/交互</div>
+      <div><b>1/2/3</b> 换人　<b>Esc</b> 帮助</div>
+    </div>
+
+    <!-- 交互提示 -->
+    <div class="interact-hint" id="interact-hint">按 <b>E</b> 交谈</div>
+
+    <!-- 通知 -->
+    <div class="toast-stack" id="toast-stack"></div>
+
+    <!-- 伤害数字层 -->
+    <div class="damage-layer" id="damage-layer"></div>
+    <div class="hit-flash" id="hit-flash"></div>
+
+    <!-- 触屏操作 -->
+    <div class="touch-ui" id="touch-ui">
+      <div class="joystick" id="joystick"><div class="stick" id="stick"></div></div>
+      <div class="touch-actions">
+        <button data-act="switch">换</button>
+        <button data-act="interact">E</button>
+        <button data-act="jump">跳</button>
+        <button data-act="attack">攻</button>
+        <button data-act="skill0">J</button>
+        <button data-act="skill1">K</button>
+        <button data-act="ultimate">L</button>
+        <button data-act="potion">药</button>
+      </div>
+    </div>
+
+    <!-- 对话框 -->
+    <div class="dialog-wrap" id="dialog-wrap">
+      <div class="dialog panel">
+        <div class="dialog-portrait" id="dialog-portrait">村</div>
+        <div class="dialog-content">
+          <div class="dialog-name" id="dialog-name">村长</div>
+          <div class="dialog-text" id="dialog-text"></div>
+          <div class="dialog-options" id="dialog-options"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 开场 -->
+    <div class="overlay" id="intro">
+      <div class="intro-card">
+        <div class="intro-seal">江</div>
+        <h1>江湖风云录</h1>
+        <div class="intro-sub">一场关于剑、义与失传武学的开放冒险</div>
+        <p class="intro-story">
+          大靖末年，朝纲不振，江湖纷起。青溪村世代守护的《玄天剑谱》残卷突遭黑风寨窥伺，
+          村长托付三位少年侠士出山寻回失物。你可以自由行走于山水村落、竹林古刹之间，
+          切换三名身怀绝技的同伴，练成独门武功，写下自己的江湖传奇。
+        </p>
+        <div class="intro-heroes">
+          <div><b>沈砚</b><span>青城剑客 · 踏云纵 / 剑气纵横</span></div>
+          <div><b>铁霸</b><span>丐帮力士 · 震山跳 / 横扫千军</span></div>
+          <div><b>柳青影</b><span>落英门刺客 · 燕返 / 袖中飞针</span></div>
+        </div>
+        <div class="intro-buttons">
+          <button class="primary-btn hidden" id="continue-btn">继续江湖</button>
+          <button class="primary-btn" id="start-btn">踏入江湖</button>
+        </div>
+        <div class="intro-foot">WASD 移动 · 空格跳跃 · 右键转视角 · E 交互 · J/K 绝学 · L 奥义</div>
+      </div>
+    </div>
+
+    <!-- 帮助 / 暂停 -->
+    <div class="overlay hidden" id="help">
+      <div class="help-card panel">
+        <h2>江湖指引</h2>
+        <div class="help-grid">
+          <div><b>W A S D</b><span>移动</span></div>
+          <div><b>鼠标右键拖动</b><span>旋转视角</span></div>
+          <div><b>滚轮</b><span>拉近 / 拉远</span></div>
+          <div><b>空格</b><span>跳跃（角色动作各不相同）</span></div>
+          <div><b>Shift</b><span>疾行</span></div>
+          <div><b>鼠标左键</b><span>普通攻击</span></div>
+          <div><b>J / K</b><span>独门绝学</span></div>
+          <div><b>L</b><span>奥义（伤害积攒能量）</span></div>
+          <div><b>Q</b><span>闪避（内力）</span></div>
+          <div><b>R</b><span>服用金疮药</span></div>
+          <div><b>E</b><span>与人物 / 物件交互</span></div>
+          <div><b>1 / 2 / 3</b><span>切换同伴</span></div>
+        </div>
+        <button class="primary-btn" id="resume-btn">继续闯荡</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
