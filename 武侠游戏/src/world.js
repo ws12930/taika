@@ -11,11 +11,27 @@ export function groundHeight(x, z) {
   return terrainHeight(x, z);
 }
 
-const mat = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
+/* 材质按颜色+参数缓存复用：同色物件共享材质，减少 GPU 状态切换与显存占用 */
+const matCache = new Map();
+function mat(color, extra = {}) {
+  const col = (color && color.isColor) ? color.getHex() : color;
+  const key = `${col}|${JSON.stringify(extra)}`;
+  let m = matCache.get(key);
+  if (!m) { m = new THREE.MeshLambertMaterial({ color: col, ...extra }); matCache.set(key, m); }
+  return m;
+}
+/* 盒体几何按尺寸缓存 */
+const boxGeoCache = new Map();
+function boxGeo(w, h, d) {
+  const key = `${w}x${h}x${d}`;
+  let g = boxGeoCache.get(key);
+  if (!g) { g = new THREE.BoxGeometry(w, h, d); boxGeoCache.set(key, g); }
+  return g;
+}
 const WOOD = 0x5b4430, DARK_WOOD = 0x3a2b1f, ROOF = 0x4a5f5a, PAPER = 0xe8dcc0;
 
 function box(w, h, d, color, x, y, z, parent, extra = {}) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(color, extra));
+  const m = new THREE.Mesh(boxGeo(w, h, d), mat(color, extra));
   m.position.set(x, y, z);
   m.castShadow = true; m.receiveShadow = true;
   parent.add(m);
@@ -231,6 +247,66 @@ function willow(scene, x, z, s = 1) {
   g.position.set(x, y, z); g.scale.setScalar(s); scene.add(g);
 }
 
+/* 金庸地标牌坊与题字 */
+function signboard(text, x, y, z, parent, width = 4.2) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#2b2018'; ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#d9b76a'; ctx.lineWidth = 8; ctx.strokeRect(6, 6, 500, 116);
+  ctx.font = 'bold 74px "Noto Serif SC", serif';
+  ctx.fillStyle = '#f3dfa8'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, 256, 68);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(width, width / 4),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }));
+  m.position.set(x, y, z); parent.add(m); return m;
+}
+
+function archway(scene, x, z, text, color = 0x7a4234) {
+  const g = new THREE.Group();
+  const y = terrainHeight(x, z);
+  for (const s of [-1, 1]) {
+    box(0.5, 5.2, 0.5, color, s * 3.2, 2.6, 0, g);
+    box(0.8, 0.4, 0.8, 0x9a9280, s * 3.2, 0.2, 0, g);
+  }
+  box(7.6, 0.55, 0.7, color, 0, 4.5, 0, g);
+  box(8.2, 0.3, 1.0, 0x2f3b38, 0, 5.0, 0, g);
+  roof(8.6, 2.4, 1.1, 0x4a5f5a, 0, 5.1, 0, g);
+  signboard(text, 0, 4.5, 0.42, g, 3.2);
+  g.position.set(x, y, z); scene.add(g); return g;
+}
+
+/* 桃花树：桃花岛的标志性植被 */
+function peachTree(scene, x, z, s = 1) {
+  const g = new THREE.Group();
+  const y = terrainHeight(x, z);
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.4, 3.6, 7), mat(0x6b4f3a));
+  trunk.position.y = 1.8; g.add(trunk);
+  const colors = [0xe89ab6, 0xf2b8cc, 0xdc86a8];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.5, 8, 6), mat(colors[i % 3]));
+    canopy.position.set(Math.cos(a) * 1.1, 3.6 + Math.sin(i) * 0.4, Math.sin(a) * 1.1);
+    canopy.scale.set(1.1, 0.8, 1.1); g.add(canopy);
+  }
+  g.position.set(x, y, z); g.scale.setScalar(s); scene.add(g);
+}
+
+/* 远景群山：强化江湖山川的气势 */
+function createMountains(scene) {
+  const rng = rand(4477);
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    const r = 150 + rng() * 25;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    const h = 26 + rng() * 24;
+    const m = new THREE.Mesh(new THREE.ConeGeometry(16 + rng() * 10, h, 5), mat(0x7d8b86, { flatShading: true }));
+    m.position.set(x, h / 2 - 4, z); m.rotation.y = rng() * 6.28; scene.add(m);
+  }
+}
+
 function flowerPatch(scene, cx, cz, count, color, rng) {
   const inst = new THREE.InstancedMesh(
     new THREE.SphereGeometry(0.16, 5, 4),
@@ -292,6 +368,10 @@ function pavilion(scene, colliders, x, z) {
 
 function createValley(scene, colliders) {
   const V = LOCATIONS.valley;
+  archway(scene, V.x + 12, V.z - 16, '桃花岛', 0x8b5b70);
+  for (const [dx, dz, s] of [[-18, -8, 1.05], [-14, 10, 0.95], [18, 12, 1.1], [8, -14, 0.9], [-21, 2, 1]]) {
+    peachTree(scene, V.x + dx, V.z + dz, s);
+  }
   pavilion(scene, colliders, V.x, V.z);
   // 琴娘石台
   const px = 54, pz = 52;
@@ -320,6 +400,7 @@ function createValley(scene, colliders) {
 
 function createVillage(scene, colliders) {
   const V = LOCATIONS.village;
+  archway(scene, V.x + 8, V.z + 6, '牛家村');
   house(scene, colliders, -12, -13, 13, 10, 5, 0, 0x546a5d);   // 村长家
   house(scene, colliders, 15, 8, 11, 9, 4.3, -0.4, 0x6a5546);
   house(scene, colliders, -17, 12, 10, 8, 4.1, 0.5, 0x5c6653);
@@ -401,8 +482,9 @@ function createCamp(scene, colliders) {
   const gate = new THREE.Group();
   box(0.5, 6, 0.5, DARK_WOOD, -3, 3, 0, gate);
   box(0.5, 6, 0.5, DARK_WOOD, 3, 3, 0, gate);
-  box(7, 1.2, 0.4, 0x7b332b, 0, 5.7, 0, gate);
-  roof(8, 3, 1.4, 0x4b372c, 0, 6.2, 0, gate);
+  box(7, 1.2, 0.4, 0x4a6b3a, 0, 5.7, 0, gate);
+  signboard('白驼山', 0, 5.7, 0.24, gate, 4.4);
+  roof(8, 3, 1.4, 0x3b4a30, 0, 6.2, 0, gate);
   const gx = C.x - 20 * Math.cos(Math.PI * 0.9), gz = C.z - 20 * Math.sin(Math.PI * 0.9);
   gate.position.set(gx, terrainHeight(gx, gz), gz); gate.rotation.y = -Math.PI * 0.42; scene.add(gate);
   // 兵器架、木箱与血色旗幡
@@ -425,13 +507,14 @@ function createCamp(scene, colliders) {
     const gy = terrainHeight(x, z);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 8, 6), mat(DARK_WOOD));
     pole.position.set(x, gy + 4, z); scene.add(pole);
-    box(2.4, 2.4, 0.06, 0x8e312b, x + 1.2, gy + 5.8, z, scene);
+    box(2.4, 2.4, 0.06, 0x4f7a3c, x + 1.2, gy + 5.8, z, scene);
   }
   return fire;
 }
 
 function createTower(scene, colliders) {
   const T = LOCATIONS.tower;
+  archway(scene, T.x + 10, T.z - 16, '少林寺', 0x7a3b30);
   const g = new THREE.Group();
   const base = new THREE.Mesh(new THREE.CylinderGeometry(12, 13.5, 1.2, 12), mat(0xa8a293));
   base.position.y = 0.6; g.add(base);
@@ -501,6 +584,15 @@ function createNature(scene, colliders) {
   });
   trunk.instanceMatrix.needsUpdate = true; scene.add(trunk);
   leaves.forEach(l => { l.instanceMatrix.needsUpdate = true; l.castShadow = true; scene.add(l); });
+
+  // 山野桃林
+  const peachSpots = [];
+  for (let i = 0; i < 90 && peachSpots.length < 14; i++) {
+    const x = (rng() - 0.5) * 220, z = (rng() - 0.5) * 220;
+    if (tooClose(x, z, 6)) continue;
+    peachSpots.push({ x, z, s: 0.7 + rng() * 0.5 });
+  }
+  peachSpots.forEach(p => peachTree(scene, p.x, p.z, p.s));
 
   // 竹林
   const stalk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.13, 0.17, 8, 5), mat(0x6f9a53), bambooPos.length);
@@ -582,17 +674,22 @@ export function buildWorld(scene) {
 
   const hemi = new THREE.HemisphereLight(0xeaf4ff, 0x5a6b4a, 1.15);
   scene.add(hemi);
+  // 阴影相机跟随玩家聚焦核心区域：范围更小→同样贴图分辨率更清晰，绘制量更低
+  const SHADOW_SPAN = 55;
   const sun = new THREE.DirectionalLight(0xfff0cf, 1.35);
   sun.position.set(80, 130, 40);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -150; sun.shadow.camera.right = 150;
-  sun.shadow.camera.top = 150; sun.shadow.camera.bottom = -150;
-  sun.shadow.camera.far = 400;
-  sun.shadow.bias = -0.0004;
+  sun.shadow.mapSize.set(1536, 1536);
+  sun.shadow.camera.left = -SHADOW_SPAN; sun.shadow.camera.right = SHADOW_SPAN;
+  sun.shadow.camera.top = SHADOW_SPAN; sun.shadow.camera.bottom = -SHADOW_SPAN;
+  sun.shadow.camera.near = 1; sun.shadow.camera.far = 320;
+  sun.shadow.bias = -0.0003;
   scene.add(sun);
+  scene.add(sun.target);
+  const sunOffset = new THREE.Vector3(80, 130, 40);
 
   createTerrain(scene);
+  createMountains(scene);
   const updateWater = createWater(scene);
   createBridge(scene);
   makePath(scene, [{ x: 0, z: 2 }, { x: 18, z: -8 }, { x: 38, z: -22 }, { x: 57, z: -39 }, { x: 80, z: -62 }], 3.6);
@@ -609,13 +706,20 @@ export function buildWorld(scene) {
   return {
     colliders,
     bridge: BRIDGE,
-    update(t) {
+    update(t, focus) {
       updateWater(t);
       updatePetals(t);
       if (fire?.userData.flame) {
         const f = fire.userData.flame;
         f.scale.y = 0.85 + Math.sin(t * 9) * 0.16 + Math.sin(t * 17) * 0.07;
         f.rotation.y = t * 1.6;
+      }
+      // 阴影相机跟随焦点（玩家），量化到整数减少抖动
+      if (focus) {
+        const fx = Math.round(focus.x), fz = Math.round(focus.z);
+        sun.target.position.set(fx, 0, fz);
+        sun.position.set(fx + sunOffset.x, sunOffset.y, fz + sunOffset.z);
+        sun.target.updateMatrixWorld();
       }
     },
     resolveCollision(x, z, radius = 0.7) {

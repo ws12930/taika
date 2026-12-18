@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>江湖风云录 · 3D 开放武侠</title>
+  <title>金庸群侠传 · 3D 开放武侠</title>
   <link rel="stylesheet" href="./style.css" />
   <script type="importmap">
     {
@@ -20,21 +20,21 @@
     <!-- 左上角：角色状态 -->
     <div class="hud panel" id="hero-panel">
       <div class="hero-top">
-        <div class="portrait" id="portrait">沈</div>
+        <div class="portrait" id="portrait">令</div>
         <div class="hero-meta">
-          <div class="hero-name" id="hero-name">沈砚</div>
-          <div class="hero-title" id="hero-title">青城派 · 剑客</div>
+          <div class="hero-name" id="hero-name">令狐冲</div>
+          <div class="hero-title" id="hero-title">华山派 · 剑客</div>
           <div class="level-line"><span id="level">Lv.1</span><span id="exp">0 / 100</span></div>
         </div>
       </div>
       <div class="bar hp"><div class="bar-fill" id="hp-fill"></div><span id="hp-text">100 / 100</span></div>
       <div class="bar mp"><div class="bar-fill" id="mp-fill"></div><span id="mp-text">100 / 100</span></div>
       <div class="bar energy"><div class="bar-fill" id="energy-fill"></div><span id="energy-text">奥义 0 / 100</span></div>
-      <div class="potion-line">金疮药 <b id="potion-count">2</b> <span>（R 使用）</span></div>
+      <div class="potion-line">金疮药 <b id="potion-count">2</b> <span>（R 使用）</span> <button class="bag-btn" id="bag-btn">武学包袱 B</button></div>
       <div class="hero-switch" id="hero-switch">
-        <button class="hero-btn active" data-hero="0">1 沈砚</button>
-        <button class="hero-btn" data-hero="1">2 铁霸</button>
-        <button class="hero-btn" data-hero="2">3 柳青影</button>
+        <button class="hero-btn active" data-hero="0">1 令狐冲</button>
+        <button class="hero-btn" data-hero="1">2 萧峰</button>
+        <button class="hero-btn" data-hero="2">3 黄蓉</button>
       </div>
     </div>
 
@@ -42,7 +42,7 @@
     <div class="hud panel quest-panel" id="quest-panel">
       <div class="quest-label">当前主线</div>
       <div class="quest-title" id="quest-title">初入江湖</div>
-      <div class="quest-obj" id="quest-obj">前往青溪村村长处打听消息</div>
+      <div class="quest-obj" id="quest-obj">前往牛家村村长处打听消息</div>
       <div class="quest-progress" id="quest-progress"></div>
       <div class="side-quest" id="side-quest"></div>
     </div>
@@ -50,37 +50,38 @@
     <!-- 右上角：小地图 -->
     <div class="hud panel map-panel">
       <canvas id="minimap" width="190" height="190"></canvas>
-      <div class="map-caption">青溪村 · 江湖舆图</div>
+      <div class="map-caption">牛家村 · 江湖舆图</div>
+      <div class="net-badge hidden" id="net-badge"><span class="net-dot"></span><span id="net-badge-text">联机中</span></div>
     </div>
 
     <!-- 底部中间：技能栏 -->
     <div class="hud panel skill-panel" id="skill-panel">
       <div class="skill-slot" id="skill-0">
         <div class="skill-key">J</div>
-        <div class="skill-icon" id="skill-icon-0">剑</div>
+        <div class="skill-icon" id="skill-icon-0">破</div>
         <div class="cd-mask" id="cd-0"></div>
-        <div class="skill-name" id="skill-name-0">剑气纵横</div>
+        <div class="skill-name" id="skill-name-0">破剑式</div>
       </div>
       <div class="skill-slot" id="skill-1">
         <div class="skill-key">K</div>
-        <div class="skill-icon" id="skill-icon-1">宗</div>
+        <div class="skill-icon" id="skill-icon-1">诀</div>
         <div class="cd-mask" id="cd-1"></div>
-        <div class="skill-name" id="skill-name-1">万剑归宗</div>
+        <div class="skill-name" id="skill-name-1">总诀式</div>
       </div>
       <div class="skill-slot ultimate" id="skill-2">
         <div class="skill-key">L</div>
-        <div class="skill-icon" id="skill-icon-2">仙</div>
+        <div class="skill-icon" id="skill-icon-2">无</div>
         <div class="cd-mask" id="cd-2"></div>
-        <div class="skill-name" id="skill-name-2">天外飞仙</div>
+        <div class="skill-name" id="skill-name-2">独孤九剑 · 无招</div>
       </div>
-      <div class="skill-tip">左键普攻　·　Q 闪避　·　R 金疮药<br>L 奥义（造成伤害积攒）</div>
+      <div class="skill-tip">左键普攻　·　Q 闪避　·　R 金疮药<br>L 奥义（各侠独立积攒）　·　B 包袱</div>
     </div>
 
     <!-- 左下角：操作提示 -->
     <div class="hud panel controls-panel">
       <div><b>WASD</b> 移动　<b>Shift</b> 疾行　<b>空格</b> 跳跃</div>
-      <div><b>右键拖动</b> 转视角　<b>滚轮</b> 远近　<b>E</b> 对话/交互</div>
-      <div><b>1/2/3</b> 换人　<b>Esc</b> 帮助</div>
+      <div><b>右键拖动</b> 转视角　<b>滚轮</b> 远近　<b>E</b> 对话/开箱</div>
+      <div><b>1/2/3</b> 换人　<b>B</b> 包袱　<b>Esc</b> 帮助</div>
     </div>
 
     <!-- 交互提示 -->
@@ -105,6 +106,7 @@
         <button data-act="skill1">K</button>
         <button data-act="ultimate">L</button>
         <button data-act="potion">药</button>
+        <button data-act="bag">囊</button>
       </div>
     </div>
 
@@ -120,27 +122,68 @@
       </div>
     </div>
 
+    <!-- 武学包袱：秘籍与丹药 -->
+    <div class="overlay hidden" id="bag">
+      <div class="bag-card panel">
+        <div class="bag-head"><h2>武学包袱</h2><button id="bag-close">×</button></div>
+        <div class="bag-hero" id="bag-hero"></div>
+        <div class="bag-section-title">已习武学秘籍</div>
+        <div class="manual-list" id="manual-list"></div>
+        <div class="bag-section-title">灵丹妙药</div>
+        <div class="elixir-list" id="elixir-list"></div>
+        <div class="bag-foot">按 B 或 Esc 关闭 · 点击丹药即可服用</div>
+      </div>
+    </div>
+
     <!-- 开场 -->
     <div class="overlay" id="intro">
       <div class="intro-card">
-        <div class="intro-seal">江</div>
-        <h1>江湖风云录</h1>
-        <div class="intro-sub">一场关于剑、义与失传武学的开放冒险</div>
+        <div class="intro-seal">侠</div>
+        <h1>金庸群侠传</h1>
+        <div class="intro-sub">一剑一箫，尽是江湖</div>
         <p class="intro-story">
-          大靖末年，朝纲不振，江湖纷起。青溪村世代守护的《玄天剑谱》残卷突遭黑风寨窥伺，
-          村长托付三位少年侠士出山寻回失物。你可以自由行走于山水村落、竹林古刹之间，
-          切换三名身怀绝技的同伴，练成独门武功，写下自己的江湖传奇。
+          南宋末年，《九阴真经》残卷突遭白驼山欧阳锋夺走，牛家村世代守护的武学秘宝下落不明。
+          村长托付三位身负绝学的侠士出山寻回遗卷。你可畅游牛家村、白驼山、少林藏经阁与桃花岛，
+          切换华山令狐冲、丐帮萧峰、桃花岛黄蓉，练成独孤九剑、降龙十八掌、玉箫剑法，
+          开启宝箱、遍寻秘籍灵丹，写下属于自己的江湖传奇。
         </p>
         <div class="intro-heroes">
-          <div><b>沈砚</b><span>青城剑客 · 踏云纵 / 剑气纵横</span></div>
-          <div><b>铁霸</b><span>丐帮力士 · 震山跳 / 横扫千军</span></div>
-          <div><b>柳青影</b><span>落英门刺客 · 燕返 / 袖中飞针</span></div>
+          <div><b>令狐冲</b><span>华山剑客 · 独孤九剑 / 破剑式</span></div>
+          <div><b>萧峰</b><span>丐帮战神 · 降龙十八掌 / 亢龙有悔</span></div>
+          <div><b>黄蓉</b><span>桃花岛奇门 · 玉箫剑法 / 落英神剑掌</span></div>
         </div>
         <div class="intro-buttons">
-          <button class="primary-btn hidden" id="continue-btn">继续江湖</button>
+          <button class="primary-btn hidden" id="continue-btn">再闯江湖</button>
           <button class="primary-btn" id="start-btn">踏入江湖</button>
+          <button class="primary-btn net-btn" id="net-btn">🌐 联机江湖</button>
         </div>
-        <div class="intro-foot">WASD 移动 · 空格跳跃 · 右键转视角 · E 交互 · J/K 绝学 · L 奥义</div>
+        <div class="intro-foot">WASD 移动 · 空格跳跃 · 右键转视角 · E 交互/开箱 · J/K 绝学 · L 奥义 · B 包袱</div>
+
+        <!-- 联机面板 -->
+        <div class="net-panel hidden" id="net-panel">
+          <div class="net-head">
+            <h3>联机江湖</h3>
+            <span id="net-status" class="net-status">未连接</span>
+            <button id="net-close">×</button>
+          </div>
+          <div class="net-row">
+            <button id="net-connect" class="net-btn-sm">连接服务</button>
+            <button id="net-create" class="net-btn-sm">创建房间</button>
+            <button id="net-refresh" class="net-btn-sm">刷新列表</button>
+            <button id="net-leave" class="net-btn-sm">离开房间</button>
+          </div>
+          <div class="net-row">
+            <input id="net-password" class="net-input" type="text" maxlength="16" placeholder="房间口令（可选，留空为公开房）" />
+            <button id="net-invite" class="net-btn-sm">复制邀请链接</button>
+            <button id="net-watch" class="net-btn-sm">旁观此房</button>
+          </div>
+          <div class="net-tip">身份编号 <span id="net-self">—</span>　当前房间 <span id="net-current-room">—</span>　<span id="net-watch-tip"></span></div>
+          <div class="net-section-title">可用房间（点击加入，🔒 需口令）</div>
+          <div id="net-rooms" class="room-list"></div>
+          <div class="net-section-title">房间内侠士</div>
+          <div id="net-players" class="player-list">尚未加入房间</div>
+          <div class="net-tip">单机游玩不影响；联机需先运行「启动联机服务.bat」。房间可设口令，邀请链接可一键分享；房间满员时自动转为旁观，断线重连回到原房间。</div>
+        </div>
       </div>
     </div>
 
@@ -152,15 +195,17 @@
           <div><b>W A S D</b><span>移动</span></div>
           <div><b>鼠标右键拖动</b><span>旋转视角</span></div>
           <div><b>滚轮</b><span>拉近 / 拉远</span></div>
-          <div><b>空格</b><span>跳跃（角色动作各不相同）</span></div>
+          <div><b>空格</b><span>跳跃（各侠动作不同）</span></div>
           <div><b>Shift</b><span>疾行</span></div>
           <div><b>鼠标左键</b><span>普通攻击</span></div>
           <div><b>J / K</b><span>独门绝学</span></div>
-          <div><b>L</b><span>奥义（伤害积攒能量）</span></div>
+          <div><b>L</b><span>奥义（各侠独立积攒）</span></div>
           <div><b>Q</b><span>闪避（内力）</span></div>
-          <div><b>R</b><span>服用金疮药</span></div>
-          <div><b>E</b><span>与人物 / 物件交互</span></div>
-          <div><b>1 / 2 / 3</b><span>切换同伴</span></div>
+          <div><b>R / F</b><span>金疮药 / 小还丹</span></div>
+          <div><b>E</b><span>对话 / 开启宝箱</span></div>
+          <div><b>B</b><span>武学包袱（秘籍与丹药）</span></div>
+          <div><b>1 / 2 / 3</b><span>切换侠士</span></div>
+          <div><b>Esc</b><span>暂停 / 帮助</span></div>
         </div>
         <button class="primary-btn" id="resume-btn">继续闯荡</button>
       </div>

@@ -1,19 +1,20 @@
 export const WORLD_SIZE = 260;
 export const WORLD_HALF = WORLD_SIZE / 2;
 
+/* ===================== 金庸武侠世界观 ===================== */
 export const LOCATIONS = {
-  village: { x: 0, z: 0, r: 30, name: '青溪村' },
-  camp: { x: 78, z: -62, r: 24, name: '黑风寨' },
-  tower: { x: -72, z: 70, r: 22, name: '藏经阁' },
-  valley: { x: 58, z: 58, r: 26, name: '听雨谷' },
+  village: { x: 0, z: 0, r: 30, name: '牛家村' },
+  camp: { x: 78, z: -62, r: 24, name: '白驼山' },
+  tower: { x: -72, z: 70, r: 22, name: '少林藏经阁' },
+  valley: { x: 58, z: 58, r: 26, name: '桃花岛' },
 };
 
 export const NPC_SPOTS = [
-  { id: 'elder', name: '村长', title: '青溪村村长', glyph: '村', x: -4, z: -11, color: 0x8b6f4e },
-  { id: 'herbalist', name: '药农 阿禾', title: '采药人', glyph: '药', x: -27, z: 15, color: 0x5f8052 },
-  { id: 'guard', name: '游侠 陆霜', title: '江湖游侠', glyph: '侠', x: 27, z: -4, color: 0x4e6f8b },
-  { id: 'master', name: '守阁老人', title: '藏经阁守阁人', glyph: '翁', x: -66, z: 62, color: 0x77659a },
-  { id: 'qin', name: '琴娘', title: '听雨谷琴师', glyph: '琴', x: 54, z: 52, color: 0x8b5b70 },
+  { id: 'elder', name: '牛家村长', title: '牛家村村长', glyph: '村', x: -4, z: -11, color: 0x8b6f4e },
+  { id: 'herbalist', name: '阿禾', title: '采药人', glyph: '药', x: -27, z: 15, color: 0x5f8052 },
+  { id: 'guard', name: '胡斐', title: '雪山飞狐', glyph: '斐', x: 27, z: -4, color: 0x4e6f8b },
+  { id: 'master', name: '扫地僧', title: '少林藏经阁守阁人', glyph: '僧', x: -66, z: 62, color: 0x77659a },
+  { id: 'qin', name: '任盈盈', title: '绿竹巷琴娘', glyph: '盈', x: 54, z: 52, color: 0x8b5b70 },
 ];
 
 export const HERB_SPOTS = [
@@ -38,6 +39,45 @@ export const ENEMY_SPOTS = [
   { id: 'elite', type: 'elite', x: 58, z: 66 },
 ];
 
+/* 场内可开启宝箱 */
+export const CHEST_SPOTS = [
+  { id: 'ch1', x: 24, z: -14, tier: 'normal' },
+  { id: 'ch2', x: -34, z: -2, tier: 'normal' },
+  { id: 'ch3', x: 44, z: -36, tier: 'rare' },
+  { id: 'ch4', x: 96, z: -44, tier: 'rare' },
+  { id: 'ch5', x: -86, z: 44, tier: 'rare' },
+  { id: 'ch6', x: 66, z: 50, tier: 'normal' },
+  { id: 'ch7', x: -12, z: 40, tier: 'normal' },
+  { id: 'ch8', x: 36, z: 20, tier: 'normal' },
+];
+
+/* 功法秘籍：拾取后永久提供被动加成 */
+export const MANUALS = {
+  jiuyin: { id: 'jiuyin', name: '九阴真经', glyph: '阴', desc: '内力上限 +30，攻击 +4', bonus: { mp: 30, atk: 4 } },
+  dugu: { id: 'dugu', name: '独孤九剑', glyph: '独', desc: '攻击 +7，奥义积累 +15%', bonus: { atk: 7, energyGain: 0.15 } },
+  xianglong: { id: 'xianglong', name: '降龙十八掌', glyph: '龙', desc: '气血上限 +45，攻击 +5', bonus: { hp: 45, atk: 5 } },
+  yuxiao: { id: 'yuxiao', name: '玉箫剑法', glyph: '箫', desc: '身法 +0.8，内力 +20', bonus: { speed: 0.8, mp: 20 } },
+  lingbo: { id: 'lingbo', name: '凌波微步', glyph: '波', desc: '身法 +1.6，闪避更迅捷', bonus: { speed: 1.6 } },
+  yijin: { id: 'yijin', name: '易筋经', glyph: '易', desc: '气血上限 +80，内力 +20', bonus: { hp: 80, mp: 20 } },
+};
+
+/* 灵丹妙药 */
+export const ELIXIRS = {
+  jinchuang: { id: 'jinchuang', name: '金疮药', glyph: '疮', desc: '恢复 45% 气血', kind: 'hp', value: 0.45 },
+  xiaohuan: { id: 'xiaohuan', name: '小还丹', glyph: '还', desc: '恢复 30% 气血与内力', kind: 'both', value: 0.3 },
+  dahuan: { id: 'dahuan', name: '大还丹', glyph: '丹', desc: '恢复 70% 气血与内力', kind: 'both', value: 0.7 },
+  jiuzhuan: { id: 'jiuzhuan', name: '九转还魂丹', glyph: '魂', desc: '气血与内力尽数复原', kind: 'full' },
+  peiyuan: { id: 'peiyuan', name: '培元丹', glyph: '培', desc: '气血上限永久 +20', kind: 'permanent', hp: 20 },
+};
+
+/* 角色成长：每名侠士独立等级与经验 */
+export function xpNeed(level) { return 100 + (level - 1) * 60; }
+export function heroMaxHp(def, level, bonus = {}) { return def.hp + (level - 1) * 16 + (bonus.hp || 0); }
+export function heroMaxMp(def, level, bonus = {}) { return def.mp + (level - 1) * 9 + (bonus.mp || 0); }
+export function heroAtk(def, level, bonus = {}) { return def.atk + (level - 1) * 3 + (bonus.atk || 0); }
+export function heroRunSpeed(def, bonus = {}) { return def.runSpeed + (bonus.speed || 0); }
+
+/* ===================== 工具函数 ===================== */
 export function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 export function lerp(a, b, t) { return a + (b - a) * t; }
 export function smoothstep(a, b, x) {
@@ -69,13 +109,13 @@ export function terrainHeight(x, z) {
   // 村落平地
   const dv = Math.hypot(x - LOCATIONS.village.x, z - LOCATIONS.village.z);
   h = lerp(0.1, h, smoothstep(20, 38, dv));
-  // 黑风寨高地
+  // 白驼山高地
   const dc = Math.hypot(x - LOCATIONS.camp.x, z - LOCATIONS.camp.z);
   h = lerp(1.6, h, smoothstep(17, 32, dc));
   // 藏经阁台地
   const dt = Math.hypot(x - LOCATIONS.tower.x, z - LOCATIONS.tower.z);
   h = lerp(2.3, h, smoothstep(15, 29, dt));
-  // 听雨谷花坡
+  // 桃花岛花坡
   const dy = Math.hypot(x - LOCATIONS.valley.x, z - LOCATIONS.valley.z);
   h = lerp(1.0 + Math.sin(x * 0.08) * 0.35, h, smoothstep(17, 30, dy));
 

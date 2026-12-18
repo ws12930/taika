@@ -1,13 +1,18 @@
 import * as THREE from 'three';
 import {
-  WORLD_SIZE, LOCATIONS, NPC_SPOTS, HERB_SPOTS, ENEMY_SPOTS,
+  WORLD_SIZE, LOCATIONS, NPC_SPOTS, HERB_SPOTS, ENEMY_SPOTS, CHEST_SPOTS,
+  MANUALS, ELIXIRS, xpNeed, heroMaxHp, heroMaxMp, heroAtk, heroRunSpeed,
   terrainHeight, clamp, lerp, dist2, riverZ, insideBounds,
 } from './config.js';
 import { buildWorld, groundHeight, BRIDGE } from './world.js';
 import {
-  HEROES, createHeroRigs, createEnemy, createNpc, createHerb, createQuestMarker,
+  HEROES, createHumanoid, createHeroRigs, createEnemy, createNpc, createHerb, createChest, createQuestMarker,
 } from './actors.js';
 import { Effects } from './effects.js';
+import { regenOnline, settleAllOffline } from './regen.js';
+import { NetClient } from './net.js';
+import { RemoteInterpolator } from './interp.js';
+import { AdaptiveQuality, prewarmShaders } from './quality.js';
 
 /* ---------------- 基础设置 ---------------- */
 const canvas = document.getElementById('scene');
@@ -19,6 +24,8 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
+// 自适应 DPR：从设备上限起步，按真实帧时 hill-climbing 调整，并观测 renderer.info
+const quality = new AdaptiveQuality(renderer);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 500);
@@ -29,19 +36,24 @@ const heroRigs = createHeroRigs(scene);
 const enemies = ENEMY_SPOTS.map(s => createEnemy(scene, s));
 const npcs = NPC_SPOTS.map(s => createNpc(scene, s));
 const herbs = HERB_SPOTS.map(s => createHerb(scene, s));
+const chests = CHEST_SPOTS.map(s => createChest(scene, s));
 
 /* ---------------- 游戏状态 ---------------- */
-const profile = { level: 1, xp: 0, coins: 0 };
-const heroStates = HEROES.map(h => ({ hp: h.hp, mp: h.mp, cd: [0, 0] }));
+const profile = { coins: 0, bonusHp: 0 };                   // 全局：钱与永久增益
+const heroStates = HEROES.map(h => ({                       // 每侠独立等级、经验与奥义
+  hp: h.hp, mp: h.mp, cd: [0, 0], energy: 0, level: 1, xp: 0,
+}));
+const elixirs = { jinchuang: 2, xiaohuan: 0, dahuan: 0, jiuzhuan: 0, peiyuan: 0 };
+const manuals = new Set();
 let currentHero = 0;
 let started = false;
 let paused = false;
-let energy = 0;
-let potions = 2;
+let bagOpen = false;
 let hitStop = 0;
 let shake = 0;
 let touchMove = { x: 0, z: 0 };
-const SAVE_KEY = 'jianghu-fengyun-save-v2';
+const SAVE_KEY = 'jianghu-jinyong-save-v3';
+let lastWall = Date.now(); // 上次活跃帧墙钟：用于挂起/切标签后的离线补算（暂停期间不累计）
 const sideQuest = { stage: 0, kills: 0, active: false, done: false, marker: null };
 
 const player = {
@@ -50,16 +62,17 @@ const player = {
   attackT: 0, attackHit: false, jumpT: 0, jumpSpin: 0, jumpCount: 0,
   dodgeT: 0, dodgeX: 0, dodgeZ: 0, invuln: 0, hurtT: 0,
   speed: 0, mode: 'idle',
+  slamPending: false, // 仅萧峰主动跳跃置位，落地消费一次；走路/下坡/切角色绝不冒震地光圈
 };
 
 const quest = {
   stage: 0, herbs: 0, kills: 0, bossDead: false, marker: null,
   defs: [
-    { title: '初入江湖', obj: '前往青溪村，与村长打听失窃剑谱之事', target: () => npcs.find(n => n.id === 'elder') },
-    { title: '采药济世', obj: '采集三株云雾草（药农阿禾知道它们在何处）', target: () => npcs.find(n => n.id === 'herbalist') },
-    { title: '黑风寨的阴谋', obj: '赶赴黑风寨，击退四名山贼', target: () => ({ x: LOCATIONS.camp.x, z: LOCATIONS.camp.z }) },
-    { title: '寨主之怒', obj: '击败黑风寨主萧烈，夺回残卷线索', target: () => enemies.find(e => e.type === 'boss') },
-    { title: '剑谱归位', obj: '前往藏经阁，将线索交给守阁老人', target: () => npcs.find(n => n.id === 'master') },
+    { title: '初入江湖', obj: '前往牛家村，与村长打听《九阴真经》残卷失窃之事', target: () => npcs.find(n => n.id === 'elder') },
+    { title: '采药济世', obj: '采集三株天山雪莲（采药人阿禾知道它们的去处）', target: () => npcs.find(n => n.id === 'herbalist') },
+    { title: '白驼山的阴谋', obj: '赶赴白驼山，击退四名白驼山弟子', target: () => ({ x: LOCATIONS.camp.x, z: LOCATIONS.camp.z }) },
+    { title: '西毒之怒', obj: '击败西毒欧阳锋，夺回残卷线索', target: () => enemies.find(e => e.type === 'boss') },
+    { title: '真经归位', obj: '前往少林藏经阁，将线索交给扫地僧', target: () => npcs.find(n => n.id === 'master') },
     { title: '名动江湖', obj: '主线已完成，继续自由探索江湖吧', target: () => null },
   ],
 };
@@ -114,12 +127,26 @@ function toast(msg, type = '') {
   setTimeout(() => el.remove(), 3300);
 }
 function angleDiff(a, b) { return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))); }
-function maxHp(i = currentHero) { return HEROES[i].hp + (profile.level - 1) * 16; }
-function maxMp(i = currentHero) { return HEROES[i].mp + (profile.level - 1) * 9; }
-function atk() { return HEROES[currentHero].atk + (profile.level - 1) * 3; }
+function curLevel() { return heroStates[currentHero].level; }
+
+/* 已习秘籍的被动加成：对所有侠士生效 */
+function manualBonus() {
+  const b = { hp: profile.bonusHp || 0, mp: 0, atk: 0, speed: 0, energyGain: 0 };
+  for (const id of manuals) {
+    const m = MANUALS[id]; if (!m) continue;
+    for (const k of Object.keys(b)) b[k] += m.bonus[k] || 0;
+  }
+  return b;
+}
+function maxHp(i = currentHero) { return heroMaxHp(HEROES[i], heroStates[i].level, manualBonus()); }
+function maxMp(i = currentHero) { return heroMaxMp(HEROES[i], heroStates[i].level, manualBonus()); }
+function atk(i = currentHero) { return heroAtk(HEROES[i], heroStates[i].level, manualBonus()); }
+function runSpeed(i = currentHero) { return heroRunSpeed(HEROES[i], manualBonus()); }
+function energyGainMul() { return 1 + manualBonus().energyGain; }
 
 function addEnergy(n) {
-  energy = clamp(energy + n, 0, 100);
+  const st = heroStates[currentHero];
+  st.energy = clamp(st.energy + n * energyGainMul(), 0, 100);
   updateHud();
 }
 function hitFeedback(strength = 1) {
@@ -139,23 +166,26 @@ function checkEnrage(e) {
   if (e.aura) e.aura.visible = true;
   effects.ring(e.x, e.z, 8, 0xff5b3c, 0.9);
   effects.burst(e.x, terrainHeight(e.x, e.z) + 1.4, e.z, 0xff6a45, 24, 5);
-  toast('黑风寨主狂暴！攻势更猛，小心应对', 'bad');
+  toast('西毒欧阳锋狂暴！蛤蟆功威势更盛，小心应对', 'bad');
   sfx.impact();
   shake = Math.max(shake, 0.5);
 }
 
+/* ---------------- 存档 ---------------- */
 function saveGame() {
   if (!started) return;
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify({
-      v: 2,
+      v: 3,
+      savedAt: Date.now(), // 墙钟时间戳：用于离线结算，读取时校验异常
       profile,
-      heroStates: heroStates.map(s => ({ hp: s.hp, mp: s.mp, cd: s.cd })),
-      currentHero, energy, potions,
+      heroStates: heroStates.map(s => ({ hp: s.hp, mp: s.mp, cd: s.cd, energy: s.energy, level: s.level, xp: s.xp })),
+      currentHero, elixirs, manuals: [...manuals],
       player: { x: player.x, y: player.y, z: player.z, facing: player.facing },
       quest: { stage: quest.stage, herbs: quest.herbs, kills: quest.kills, bossDead: quest.bossDead },
       sideQuest: { stage: sideQuest.stage, kills: sideQuest.kills, active: sideQuest.active, done: sideQuest.done },
       herbs: herbs.map(h => h.collected),
+      chests: chests.map(c => c.opened),
       enemies: enemies.map(e => ({
         alive: e.alive, hp: e.hp, x: e.x, z: e.z, rewarded: !!e.rewarded,
         enraged: e.enraged, atk: e.atk, speed: e.speed,
@@ -166,16 +196,26 @@ function saveGame() {
 function loadGame() {
   try {
     const d = JSON.parse(localStorage.getItem(SAVE_KEY));
-    if (!d || d.v !== 2) return false;
-    Object.assign(profile, d.profile);
-    d.heroStates.forEach((s, i) => Object.assign(heroStates[i], s));
+    if (!d || typeof d !== 'object') return false;
+    // 版本兼容：v<=3 均尝试载入，缺失字段逐项兜底；更高版本不猜结构
+    if (!Number.isFinite(d.v) || d.v > 3) return false;
+    Object.assign(profile, d.profile || {});
+    if (Array.isArray(d.heroStates)) d.heroStates.forEach((s, i) => {
+      if (heroStates[i] && s) Object.assign(heroStates[i], s);
+    });
     currentHero = clamp(d.currentHero || 0, 0, HEROES.length - 1);
-    energy = d.energy || 0;
-    potions = d.potions ?? 2;
-    Object.assign(player, d.player);
-    Object.assign(quest, d.quest);
-    Object.assign(sideQuest, d.sideQuest);
+    Object.assign(elixirs, d.elixirs || {});
+    manuals.clear();
+    if (Array.isArray(d.manuals)) d.manuals.forEach(id => manuals.add(id));
+    Object.assign(player, d.player || {});
+    Object.assign(quest, d.quest || {});
+    Object.assign(sideQuest, d.sideQuest || {});
+    // 坐标兜底：旧档/异常值不让角色掉出世界
+    player.x = clamp(Number.isFinite(player.x) ? player.x : 0, -WORLD_SIZE / 2, WORLD_SIZE / 2);
+    player.z = clamp(Number.isFinite(player.z) ? player.z : 5, -WORLD_SIZE / 2, WORLD_SIZE / 2);
+    player.y = groundHeight(player.x, player.z);
     herbs.forEach((h, i) => { h.collected = !!d.herbs?.[i]; h.group.visible = !h.collected; });
+    chests.forEach((c, i) => { if (d.chests?.[i]) c.open(); });
     enemies.forEach((e, i) => {
       const s = d.enemies?.[i]; if (!s) return;
       e.alive = s.alive; e.hp = s.hp; e.x = s.x; e.z = s.z;
@@ -187,9 +227,31 @@ function loadGame() {
       e.bar.fg.scale.x = 2 * clamp(e.hp / e.maxHp, 0, 1);
       e.rig.group.position.set(e.x, terrainHeight(e.x, e.z), e.z);
     });
+    // 数值一致性：先按当前上限夹取（防止旧存档/异常值越界），再做离线内力结算
+    heroStates.forEach((s, i) => {
+      s.hp = clamp(Number.isFinite(s.hp) ? s.hp : maxHp(i), 0, maxHp(i));
+      s.energy = clamp(Number.isFinite(s.energy) ? s.energy : 0, 0, 100);
+      s.xp = Math.max(0, Number.isFinite(s.xp) ? s.xp : 0);
+      s.mp = clamp(Number.isFinite(s.mp) ? s.mp : maxMp(i), 0, maxMp(i));
+    });
+    const settle = settleAllOffline(heroStates, i => maxMp(i), d.savedAt);
+    // 结算后立即写回存档：把 savedAt 固化到当前时刻，避免反复读档重复结算
+    try {
+      const fresh = JSON.parse(localStorage.getItem(SAVE_KEY));
+      if (fresh && Number.isFinite(fresh.v) && fresh.v <= 3) {
+        fresh.v = 3;                        // 旧档读一次即升级为当前格式
+        fresh.savedAt = Date.now();
+        fresh.heroStates = heroStates.map(s => ({ hp: s.hp, mp: s.mp, cd: s.cd, energy: s.energy, level: s.level, xp: s.xp }));
+        localStorage.setItem(SAVE_KEY, JSON.stringify(fresh));
+      }
+    } catch { /* 忽略 */ }
+    offlineReport = settle;
+    legacyLoaded = d.v < 3;
     return true;
   } catch { return false; }
 }
+let offlineReport = null; // 最近一次读档的离线结算结果，供 begin 提示
+let legacyLoaded = false; // 是否由旧版本存档兼容载入
 
 function damageNumber(x, y, z, value, kind = '') {
   const v = new THREE.Vector3(x, y, z).project(camera);
@@ -203,17 +265,19 @@ function damageNumber(x, y, z, value, kind = '') {
   setTimeout(() => el.remove(), 900);
 }
 
+/* 经验与升级：每位侠士独立成长 */
 function gainXp(n) {
-  profile.xp += n;
-  const need = 100 + (profile.level - 1) * 60;
-  if (profile.xp >= need) {
-    profile.xp -= need;
-    profile.level++;
-    heroStates.forEach((s, i) => { s.hp = Math.min(maxHp(i), s.hp + 45); s.mp = Math.min(maxMp(i), s.mp + 30); });
-    toast(`修为精进！升至 Lv.${profile.level}，气血内力回复`, 'good');
-    sfx.level();
+  const st = heroStates[currentHero];
+  st.xp += n;
+  let ups = 0;
+  while (st.xp >= xpNeed(st.level)) { st.xp -= xpNeed(st.level); st.level++; ups++; }
+  if (ups) {
+    st.hp = maxHp(); st.mp = maxMp();
+    toast(`${HEROES[currentHero].name} 修为精进！连升 ${ups} 级至 Lv.${st.level}`, 'good');
+    sfx.level(); effects.levelUp(player.x, player.y, player.z);
   }
   updateHud();
+  if (bagOpen) renderBag();
   saveGame();
 }
 
@@ -222,22 +286,24 @@ const keys = {};
 let mouseDown = false, dragging = false, lastX = 0, lastY = 0;
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
-  if (k === 'escape') { toggleHelp(); return; }
+  if (k === 'escape') { if (bagOpen) toggleBag(); else toggleHelp(); return; }
   if (!started || paused) return;
+  if (k === 'b') { toggleBag(); return; }
   keys[k] = true;
-  if (dialogOpen) return;
+  if (dialogOpen || bagOpen) return;
   if (k === ' ') { e.preventDefault(); tryJump(); }
   if (k === 'j') castSkill(0);
   if (k === 'k') castSkill(1);
   if (k === 'l') castUltimate();
-  if (k === 'r') usePotion();
+  if (k === 'r') useElixir('jinchuang');
+  if (k === 'f') useElixir('xiaohuan');
   if (k === 'q') dodge();
   if (k === 'e') interact();
   if (k === '1' || k === '2' || k === '3') switchHero(+k - 1);
 });
 window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
 canvas.addEventListener('mousedown', e => {
-  if (!started || paused || dialogOpen) return;
+  if (!started || paused || dialogOpen || bagOpen) return;
   if (e.button === 0) { mouseDown = true; basicAttack(); }
   if (e.button === 2) { dragging = true; lastX = e.clientX; lastY = e.clientY; }
 });
@@ -275,15 +341,16 @@ function setupTouch() {
   document.querySelectorAll('.touch-actions button').forEach(b => {
     b.addEventListener('pointerdown', e => {
       e.preventDefault();
-      if (!started || paused || dialogOpen) return;
+      if (!started || paused || dialogOpen || bagOpen) return;
       const a = b.dataset.act;
       if (a === 'jump') tryJump();
       else if (a === 'attack') basicAttack();
       else if (a === 'skill0') castSkill(0);
       else if (a === 'skill1') castSkill(1);
       else if (a === 'ultimate') castUltimate();
-      else if (a === 'potion') usePotion();
+      else if (a === 'potion') useElixir('jinchuang');
       else if (a === 'interact') interact();
+      else if (a === 'bag') toggleBag();
       else if (a === 'switch') switchHero((currentHero + 1) % HEROES.length);
     });
   });
@@ -291,15 +358,18 @@ function setupTouch() {
 
 /* ---------------- 动作与战斗 ---------------- */
 function tryJump() {
-  if (!player.onGround && !(HEROES[currentHero].style === 'shadow' && player.jumpCount < 2)) return;
-  player.vy = HEROES[currentHero].jumpPower;
+  const def = HEROES[currentHero];
+  if (!player.onGround && !(def.style === 'shadow' && player.jumpCount < 2)) return;
+  player.vy = def.jumpPower;
   player.onGround = false;
   player.jumpCount++;
   player.jumpT = 0;
   player.jumpSpin = 0;
+  player.slamPending = def.style === 'brute'; // 标记本次为主动跃击，落地时才可触发震地
   sfx.jump();
-  if (HEROES[currentHero].style === 'shadow' && player.jumpCount === 2) {
-    effects.afterimage(player.x, player.y, player.z, player.facing, 0x9b7fc4);
+  if (def.style === 'shadow' && player.jumpCount === 2) {
+    effects.afterimage(player.x, player.y, player.z, player.facing, 0xe7a9d0);
+    effects.fluteNotes(player.x, player.y, player.z, 0xf0c8e8);
   }
 }
 
@@ -315,15 +385,21 @@ function dodge() {
   updateHud();
 }
 
+/* 普攻：三侠出手形态各异 */
 function basicAttack() {
+  const def = HEROES[currentHero];
   if (player.attackT > 0 || player.dodgeT > 0) return;
-  player.attackT = 0.42; player.attackHit = false;
-  effects.slash(player.x, player.y, player.z, player.facing, HEROES[currentHero].id === 'liu' ? 0xe3c9ff : 0xffedb0);
+  player.attackT = def.attackDuration || 0.42;
+  player.attackHit = false;
+  effects.slash(player.x, player.y, player.z, player.facing, def.attackColor || 0xffedb0, def.weapon === 'staff' ? 1.22 : 1);
+  if (def.id === 'xiaofeng') effects.palmWave(player.x, player.y, player.z, player.facing, 0xffd08a);
+  if (def.id === 'huangrong') effects.fluteNotes(player.x, player.y, player.z, 0xf0c8e8);
   sfx.slash();
 }
 
 function applyBasicDamage() {
-  const range = HEROES[currentHero].weapon === 'staff' ? 3.8 : 3.2;
+  const def = HEROES[currentHero];
+  const range = def.attackRange || 3.2;
   let hit = false;
   for (const e of enemies) {
     if (!e.alive) continue;
@@ -332,7 +408,8 @@ function applyBasicDamage() {
     if (d < range && angleDiff(a, player.facing) < 1.05) {
       const dmg = e.takeDamage(atk(), player.x, player.z);
       damageNumber(e.x, terrainHeight(e.x, e.z) + 2.8, e.z, dmg);
-      effects.burst(e.x, terrainHeight(e.x, e.z) + 1.5, e.z, 0xffcf80, 7, 2.5);
+      effects.burst(e.x, terrainHeight(e.x, e.z) + 1.5, e.z, def.attackColor || 0xffcf80, 7, 2.5);
+      effects.hitSpark(e.x, terrainHeight(e.x, e.z) + 1.6, e.z, player.facing, def.attackColor || 0xffe6a6);
       addEnergy(dmg * 0.22);
       checkEnrage(e);
       hit = true;
@@ -346,6 +423,7 @@ function castSkill(idx) {
   const def = HEROES[currentHero];
   const st = heroStates[currentHero];
   const sk = def.skills[idx];
+  const lv = st.level;
   if (st.cd[idx] > 0) { toast(`${sk.name} 尚在调息（${st.cd[idx].toFixed(1)}秒）`, 'bad'); return; }
   if (st.mp < sk.mp) { toast('内力不足', 'bad'); return; }
   st.mp -= sk.mp; st.cd[idx] = sk.cd;
@@ -362,9 +440,10 @@ function castSkill(idx) {
         const a = Math.atan2(e.x - player.x, e.z - player.z);
         if (angleDiff(a, player.facing) > arc) continue;
       }
-      const dmg = e.takeDamage(atk() * mult + profile.level * 2, player.x, player.z);
+      const dmg = e.takeDamage(atk() * mult + lv * 2, player.x, player.z);
       damageNumber(e.x, terrainHeight(e.x, e.z) + 2.9, e.z, dmg, mult > 2.5 ? 'crit' : '');
-      effects.burst(e.x, terrainHeight(e.x, e.z) + 1.5, e.z, 0xffe39a, 10, 3.4);
+      effects.burst(e.x, terrainHeight(e.x, e.z) + 1.5, e.z, def.attackColor || 0xffe39a, 10, 3.4);
+      effects.hitSpark(e.x, terrainHeight(e.x, e.z) + 1.6, e.z, player.facing, def.attackColor || 0xffe6a6);
       addEnergy(dmg * 0.16);
       checkEnrage(e);
       any = true;
@@ -373,103 +452,135 @@ function castSkill(idx) {
     if (any) { sfx.hit(); hitFeedback(1.1); }
   };
 
-  if (key === 'shen0') {
+  if (key === 'linghu0') {
     effects.wave(player.x, player.y, player.z, player.facing, 0xa9ecff, { speed: 22, range: 20 });
     hitEnemies(19, 2.1, true, 0.5);
-  } else if (key === 'shen1') {
+  } else if (key === 'linghu1') {
     effects.swordBurst(player.x, player.y, player.z);
     effects.ring(player.x, player.z, 11, 0xbfe9ff, 0.75);
     hitEnemies(11, 3.4, false);
-  } else if (key === 'tie0') {
+  } else if (key === 'xiaofeng0') {
+    effects.palmWave(player.x, player.y, player.z, player.facing, 0xffc27a);
     effects.ring(player.x, player.z, 9, 0xe8c27a, 0.55);
-    hitEnemies(9, 1.9, false);
-  } else if (key === 'tie1') {
+    hitEnemies(9, 2.1, false);
+    for (const e of enemies) if (e.alive && Math.hypot(e.x - player.x, e.z - player.z) < 9) e.cooldown = 1.2;
+  } else if (key === 'xiaofeng1') {
     effects.ring(player.x, player.z, 13, 0xff9d55, 0.85);
     effects.burst(player.x, player.y + 0.2, player.z, 0xffb45e, 26, 6);
     hitEnemies(13, 3.2, false);
     for (const e of enemies) if (e.alive && Math.hypot(e.x - player.x, e.z - player.z) < 13) e.cooldown = 1.8;
-  } else if (key === 'liu0') {
+  } else if (key === 'huangrong0') {
     const targets = enemies.filter(e => e.alive && dist2(e.x, e.z, player.x, player.z) < 24 * 24)
       .sort((a, b) => dist2(a.x, a.z, player.x, player.z) - dist2(b.x, b.z, player.x, player.z)).slice(0, 5);
     if (!targets.length) toast('附近没有目标', 'bad');
     targets.forEach((e, i) => setTimeout(() => {
       if (!e.alive) return;
-      effects.needle(new THREE.Vector3(player.x, player.y + 1.5, player.z), e, 0xdff4ff, () => {
-        const dmg = e.takeDamage(atk() * 1.35 + profile.level, player.x, player.z);
+      effects.needle(new THREE.Vector3(player.x, player.y + 1.5, player.z), e, 0xf0c8e8, () => {
+        const dmg = e.takeDamage(atk() * 1.35 + lv, player.x, player.z);
         damageNumber(e.x, terrainHeight(e.x, e.z) + 2.8, e.z, dmg);
-        effects.burst(e.x, terrainHeight(e.x, e.z) + 1.4, e.z, 0xcfe9ff, 8, 2.5);
+        effects.burst(e.x, terrainHeight(e.x, e.z) + 1.4, e.z, 0xf3d0e8, 8, 2.5);
         addEnergy(dmg * 0.16);
         checkEnrage(e);
         onEnemyKilled(e);
       });
     }, i * 90));
-  } else if (key === 'liu1') {
+  } else if (key === 'huangrong1') {
     const dx = Math.sin(player.facing), dz = Math.cos(player.facing);
     for (let i = 1; i <= 5; i++) {
       const px = player.x + dx * i * 1.6, pz = player.z + dz * i * 1.6;
-      setTimeout(() => effects.afterimage(px, groundHeight(px, pz), pz, player.facing, 0x9b7fc4), i * 35);
+      setTimeout(() => effects.afterimage(px, groundHeight(px, pz), pz, player.facing, 0xe7a9d0), i * 35);
     }
     const nx = player.x + dx * 8, nz = player.z + dz * 8;
     const fixed = world.resolveCollision(nx, nz, 0.8);
     player.x = fixed.x; player.z = fixed.z; player.y = groundHeight(fixed.x, fixed.z);
     player.invuln = 0.6;
+    effects.fluteNotes(player.x, player.y, player.z, 0xf0c8e8);
     for (const e of enemies) {
       if (!e.alive) continue;
       const t = clamp(((e.x - player.x) * dx + (e.z - player.z) * dz) / 8, 0, 1);
       const cx = player.x - dx * 8 + dx * 8 * t, cz = player.z - dz * 8 + dz * 8 * t;
       if (Math.hypot(e.x - cx, e.z - cz) < 2.8) {
-        const dmg = e.takeDamage(atk() * 2.8 + profile.level * 2, player.x, player.z);
+        const dmg = e.takeDamage(atk() * 2.8 + lv * 2, player.x, player.z);
         damageNumber(e.x, terrainHeight(e.x, e.z) + 2.9, e.z, dmg, 'crit');
         addEnergy(dmg * 0.16);
         checkEnrage(e);
         onEnemyKilled(e);
       }
     }
-    effects.burst(player.x, player.y + 1.3, player.z, 0xc9a8ff, 18, 4);
+    effects.burst(player.x, player.y + 1.3, player.z, 0xf0c8e8, 18, 4);
   }
   updateHud();
 }
 
-function usePotion() {
-  if (!started) return;
-  if (potions <= 0) { toast('金疮药已用尽', 'bad'); return; }
-  const st = heroStates[currentHero];
-  if (st.hp >= maxHp()) { toast('气血充盈，无须服药', 'bad'); return; }
-  potions--;
-  const heal = Math.ceil(maxHp() * 0.45);
-  st.hp = Math.min(maxHp(), st.hp + heal);
-  effects.heal(player.x, player.y, player.z);
-  damageNumber(player.x, player.y + 2.7, player.z, heal, 'heal');
-  sfx.potion();
-  toast(`服下金疮药，恢复 ${heal} 点气血`, 'good');
-  updateHud();
+/* 灵丹妙药 */
+function grantElixir(id, n = 1, quiet = false) {
+  elixirs[id] = (elixirs[id] || 0) + n;
+  if (!quiet) toast(`获得 ${ELIXIRS[id].name} ×${n}`, 'good');
 }
+function useElixir(id) {
+  if (!started) return;
+  const e = ELIXIRS[id];
+  const n = elixirs[id] || 0;
+  if (!e || n <= 0) { toast('包袱中没有此丹药', 'bad'); return; }
+  const st = heroStates[currentHero];
+  if (e.kind === 'permanent') {
+    elixirs[id]--;
+    profile.bonusHp = (profile.bonusHp || 0) + e.hp;
+    st.hp += e.hp;
+    toast(`服下${e.name}，气血上限永久 +${e.hp}`, 'good');
+  } else {
+    const fullHp = st.hp >= maxHp() - 0.5, fullMp = st.mp >= maxMp() - 0.5;
+    if ((e.kind === 'hp' && fullHp) || (e.kind !== 'hp' && fullHp && fullMp)) {
+      toast('气血内力充盈，无须服药', 'bad'); return;
+    }
+    elixirs[id]--;
+    let label = '';
+    if (e.kind === 'hp' || e.kind === 'both' || e.kind === 'full') {
+      const ratio = e.kind === 'full' ? 1 : e.value;
+      const heal = Math.ceil(maxHp() * ratio);
+      st.hp = Math.min(maxHp(), st.hp + heal); label += `气血 +${heal}　`;
+    }
+    if (e.kind === 'both' || e.kind === 'full') {
+      const ratio = e.kind === 'full' ? 1 : e.value;
+      const gain = Math.ceil(maxMp() * ratio);
+      st.mp = Math.min(maxMp(), st.mp + gain); label += `内力 +${gain}`;
+    }
+    toast(`服下${e.name}，${label.trim()}`, 'good');
+  }
+  effects.heal(player.x, player.y, player.z);
+  sfx.potion();
+  updateHud();
+  if (bagOpen) renderBag();
+  saveGame();
+}
+function usePotion() { useElixir('jinchuang'); }
 
 function castUltimate() {
-  if (!started || paused || dialogOpen) return;
+  if (!started || paused || dialogOpen || bagOpen) return;
   const def = HEROES[currentHero];
-  if (energy < 100) { toast(`奥义尚未蓄满（${Math.floor(energy)}/100）`, 'bad'); return; }
-  energy = 0;
+  const st = heroStates[currentHero];
+  if (st.energy < 100) { toast(`奥义尚未蓄满（${Math.floor(st.energy)}/100）`, 'bad'); return; }
+  st.energy = 0;
   sfx.ultimate();
   hitFeedback(2.2);
   player.invuln = Math.max(player.invuln, 1.3);
-  effects.beam(player.x, player.y, player.z, def.id === 'liu' ? 0xf0b6e0 : 0xffe6a6);
+  effects.beam(player.x, player.y, player.z, def.id === 'huangrong' ? 0xf0b6e0 : 0xffe6a6);
   const hitAll = (radius, mult, stun = 0.8) => {
     for (const e of enemies) {
       if (!e.alive) continue;
       if (Math.hypot(e.x - player.x, e.z - player.z) > radius) continue;
-      const dmg = e.takeDamage(atk() * mult + profile.level * 3, player.x, player.z);
+      const dmg = e.takeDamage(atk() * mult + st.level * 3, player.x, player.z);
       damageNumber(e.x, terrainHeight(e.x, e.z) + 3.1, e.z, dmg, 'crit');
       e.cooldown = Math.max(e.cooldown, stun);
       checkEnrage(e);
       onEnemyKilled(e);
     }
   };
-  if (def.id === 'shen') {
+  if (def.id === 'linghu') {
     effects.swordRain(player.x, player.y, player.z, 15);
     effects.ring(player.x, player.z, 15, 0xbfe9ff, 1.1);
     hitAll(15, 5.2, 1.4);
-  } else if (def.id === 'tie') {
+  } else if (def.id === 'xiaofeng') {
     effects.quake(player.x, player.y, player.z, 17);
     hitAll(17, 4.6, 2.2);
   } else {
@@ -499,32 +610,32 @@ function onEnemyKilled(e) {
   gainXp(e.xp);
   effects.burst(e.x, terrainHeight(e.x, e.z) + 1.2, e.z, 0xffd98a, 16, 4);
   toast(`击败${e.name}，获得 ${e.xp} 修为 · ${e.coin} 文钱`, 'good');
-  if (Math.random() < (e.type === 'boss' || e.type === 'elite' ? 0.85 : 0.32)) {
-    potions++;
-    toast('拾得金疮药 ×1', 'good');
-  }
+  const big = e.type === 'boss' || e.type === 'elite';
+  if (Math.random() < (big ? 0.85 : 0.32)) grantElixir('jinchuang', 1);
+  if (Math.random() < (big ? 0.55 : 0.1)) grantElixir('xiaohuan', 1);
+  if (e.type === 'boss' && Math.random() < 0.8) grantElixir('dahuan', 1);
   if (sideQuest.active && !sideQuest.done && e.type === 'rogue') {
     sideQuest.kills++;
-    if (sideQuest.kills >= 3) toast('刀客已除，去找琴娘复命', 'good');
+    if (sideQuest.kills >= 3) toast('桃花岛弃徒已除，去找任盈盈复命', 'good');
     updateQuestUi();
   }
   if (sideQuest.active && !sideQuest.done && e.type === 'elite') {
     sideQuest.done = true;
     sideQuest.stage = 2;
     profile.coins += 200; gainXp(160);
-    toast('支线完成 · 听雨谷重归安宁，获得 200 文钱', 'good');
+    toast('支线完成 · 桃花岛重归安宁，获得 200 文钱', 'good');
     if (sideQuest.marker) sideQuest.marker.dispose();
     updateQuestUi();
   }
   if (quest.stage === 3 && e.type === 'boss') {
     quest.bossDead = true;
-    toast('夺回《玄天剑谱》残卷线索！前往藏经阁', 'good');
+    toast('夺回《九阴真经》残卷线索！前往少林藏经阁', 'good');
     advanceQuest(4);
   } else if (quest.stage === 2 && e.type === 'bandit') {
     quest.kills++;
     updateQuestUi();
     if (quest.kills >= 4) {
-      toast('山贼已退，寨主萧烈现身！', 'good');
+      toast('白驼山弟子已退，欧阳锋现身！', 'good');
       advanceQuest(3);
     }
   }
@@ -532,7 +643,7 @@ function onEnemyKilled(e) {
 
 function enemyAttack(e) {
   if (player.invuln > 0 || !started || paused) return;
-  const dmg = Math.round(e.atk * (1 - (profile.level - 1) * 0.015));
+  const dmg = Math.round(e.atk * (1 - (curLevel() - 1) * 0.015));
   const st = heroStates[currentHero];
   st.hp = Math.max(0, st.hp - dmg);
   player.invuln = 0.65; player.hurtT = 0.35;
@@ -548,11 +659,52 @@ function enemyAttack(e) {
     const home = world.resolveCollision(0, 8, 0.7);
     player.x = home.x; player.z = home.z; player.y = groundHeight(home.x, home.z);
     player.vy = 0; player.invuln = 2;
-    toast('你被击倒，幸得村人相救，已在青溪村醒来', 'bad');
+    toast('你被击倒，幸得村人相救，已在牛家村醒来', 'bad');
   }
 }
 
-/* ---------------- 任务与对话 ---------------- */
+/* ---------------- 宝箱、秘籍、任务与对话 ---------------- */
+function learnManual(id, quiet = false) {
+  if (!id || !MANUALS[id] || manuals.has(id)) return false;
+  manuals.add(id);
+  const m = MANUALS[id];
+  if (!quiet) {
+    toast(`习得武学秘籍 · 《${m.name}》：${m.desc}`, 'good');
+    sfx.level(); effects.levelUp(player.x, player.y, player.z);
+  }
+  updateHud(); if (bagOpen) renderBag();
+  return true;
+}
+function openChest(ch) {
+  if (ch.opened) return;
+  ch.open();
+  const rare = ch.tier === 'rare';
+  const color = rare ? 0xffd98a : 0xa8e6c0;
+  effects.chestGlow(ch.x, terrainHeight(ch.x, ch.z), ch.z, color);
+  sfx.pickup();
+  const rewards = [];
+  if (rare) {
+    const pool = Object.keys(MANUALS).filter(id => !manuals.has(id));
+    if (pool.length) {
+      const id = pool[Math.floor(Math.random() * pool.length)];
+      learnManual(id, true);
+      rewards.push(`《${MANUALS[id].name}》`);
+    }
+    const rarePool = ['dahuan', 'jiuzhuan', 'peiyuan'];
+    const pick = rarePool[Math.floor(Math.random() * rarePool.length)];
+    grantElixir(pick, 1, true); rewards.push(`${ELIXIRS[pick].name}×1`);
+    profile.coins += 120; rewards.push('文钱×120');
+    gainXp(80);
+  } else {
+    profile.coins += 45; rewards.push('文钱×45');
+    grantElixir('jinchuang', 2, true); rewards.push('金疮药×2');
+    if (Math.random() < 0.4) { grantElixir('xiaohuan', 1, true); rewards.push('小还丹×1'); }
+    gainXp(30);
+  }
+  toast(`开启${rare ? '珍稀' : ''}宝箱：${rewards.join('、')}`, 'good');
+  saveGame();
+}
+
 function refreshMarker() {
   if (quest.marker) quest.marker.dispose();
   quest.marker = null;
@@ -585,10 +737,10 @@ function updateQuestUi() {
   $('quest-obj').textContent = d.obj;
   $('quest-progress').textContent = extra;
   let side = '';
-  if (!sideQuest.active) side = '支线 · 听雨谷的琴声（找游侠陆霜打听）';
-  else if (sideQuest.done) side = '支线已完成 · 听雨谷的琴声';
-  else if (sideQuest.kills >= 3) side = '支线 · 回去找琴娘复命';
-  else side = `支线 · 清除听雨谷刀客 ${sideQuest.kills}/3`;
+  if (!sideQuest.active) side = '支线 · 桃花岛的琴声（找雪山飞狐胡斐打听）';
+  else if (sideQuest.done) side = '支线已完成 · 桃花岛的琴声';
+  else if (sideQuest.kills >= 3) side = '支线 · 回去找任盈盈复命';
+  else side = `支线 · 清除桃花岛弃徒 ${sideQuest.kills}/3`;
   $('side-quest').textContent = side;
 }
 
@@ -614,6 +766,15 @@ function closeDialog() {
 }
 
 function interact() {
+  // 优先开启身边的宝箱
+  let chest = null, cd = 3.2;
+  for (const c of chests) {
+    if (c.opened) continue;
+    const d = Math.hypot(c.x - player.x, c.z - player.z);
+    if (d < cd) { cd = d; chest = c; }
+  }
+  if (chest) { openChest(chest); return; }
+
   let nearest = null, nd = 4.2;
   for (const n of npcs) {
     const d = Math.hypot(n.x - player.x, n.z - player.z);
@@ -624,63 +785,64 @@ function interact() {
   if (nearest.id === 'elder') {
     if (quest.stage === 0) {
       openDialog(nearest,
-        '少侠，青溪村世代守护的《玄天剑谱》残卷，昨夜被黑风寨的人夺走了。老朽深知三位身怀绝技，却不知可愿替全村百姓走这一遭？',
-        [{ label: '接过托付', action: () => { advanceQuest(1); toast('目标：采集三株云雾草，先去问问药农阿禾', 'good'); } }, { label: '再想想' }]);
+        '少侠，牛家村世代守护的《九阴真经》残卷，昨夜被白驼山欧阳锋的人夺走了。老朽深知三位身负绝学，却不知可愿替全村百姓走这一遭？',
+        [{ label: '接过托付', action: () => { advanceQuest(1); toast('目标：采集三株天山雪莲，先去问问采药人阿禾', 'good'); } }, { label: '再想想' }]);
     } else if (quest.stage >= 5) {
-      openDialog(nearest, '剑谱归位，青溪村得以安宁。江湖路远，少侠日后务必保重！', [{ label: '告辞' }]);
+      openDialog(nearest, '真经归位，牛家村得以安宁。江湖路远，少侠日后务必保重！', [{ label: '告辞' }]);
     } else {
-      openDialog(nearest, '山贼凶悍，少侠千万小心。村西药农阿禾常年在林中采药，或许能帮你辨明云雾草。', [{ label: '知道了' }]);
+      openDialog(nearest, '白驼山弟子凶悍，少侠千万小心。村西采药人阿禾常年在林中采药，或许能帮你辨明天山雪莲。', [{ label: '知道了' }]);
     }
   } else if (nearest.id === 'herbalist') {
     openDialog(nearest,
-      '云雾草喜欢长在阴湿的林边。村西、北坡、溪畔都有，叶片泛着淡淡的青光，走近便能采到。',
-      [{ label: '多谢指点', action: () => { if (quest.stage === 1) toast('已标出药草大致方位', 'good'); } }, { label: '顺便聊两句' }]);
+      '天山雪莲喜欢长在阴湿的林边。村西、北坡、溪畔都有，叶片泛着淡淡的银光，走近便能采到。',
+      [{ label: '多谢指点', action: () => { if (quest.stage === 1) toast('已标出雪莲大致方位', 'good'); } }, { label: '顺便聊两句' }]);
   } else if (nearest.id === 'guard') {
     openDialog(nearest,
-      '江湖争斗，靠的不只是蛮力。沈砚剑气凌厉，铁霸棍法刚猛，柳青影身法如影——切换同伴、活用绝学，才可立于不败。',
+      '江湖争斗，靠的不只是蛮力。令狐冲剑法无双，萧峰掌力刚猛，黄蓉奇门多变——切换同伴、活用绝学，才可立于不败。',
       [{ label: '劳烦疗伤', action: () => {
         const heal = Math.ceil(maxHp() * 0.35);
         s.hp = Math.min(maxHp(), s.hp + heal); s.mp = maxMp();
         effects.heal(player.x, player.y, player.z);
         damageNumber(player.x, player.y + 2.6, player.z, heal, 'heal');
         toast(`伤势已愈，恢复 ${heal} 点气血`, 'good'); sfx.pickup(); updateHud();
-      } }, { label: '听雨谷的琴声', action: () => {
+      } }, { label: '桃花岛的琴声', action: () => {
         if (!sideQuest.active) {
           sideQuest.active = true; sideQuest.stage = 1;
-          toast('支线开启 · 前往听雨谷清除三名刀客', 'good');
+          toast('支线开启 · 前往桃花岛清除三名弃徒', 'good');
           refreshSideMarker(); updateQuestUi(); saveGame();
         } else toast('你已接下这桩委托', '');
       } }, { label: '后会有期' }]);
   } else if (nearest.id === 'qin') {
     if (!sideQuest.active) {
-      openDialog(nearest, '谷外刀客扰民，琴声也乱了。若有人肯替我驱散他们，我愿以一曲相赠。', [{ label: '我来处理', action: () => {
+      openDialog(nearest, '岛外邪徒扰民，琴声也乱了。若有人肯替我驱散他们，我愿以一曲相赠。', [{ label: '我来处理', action: () => {
         sideQuest.active = true; sideQuest.stage = 1;
-        toast('支线开启 · 清除听雨谷刀客', 'good');
+        toast('支线开启 · 清除桃花岛弃徒', 'good');
         refreshSideMarker(); updateQuestUi(); saveGame();
       } }, { label: '告辞' }]);
     } else if (sideQuest.kills >= 3 && !sideQuest.done) {
-      openDialog(nearest, '刀客已退，谷中重归清静。这一曲《听雨》，便赠予少侠。', [{ label: '收下琴音', action: () => {
+      openDialog(nearest, '弃徒已退，岛中重归清静。这一曲《笑傲江湖》，便赠予少侠。', [{ label: '收下琴音', action: () => {
         sideQuest.done = true; sideQuest.stage = 2;
         profile.coins += 120; gainXp(90);
         if (sideQuest.marker) sideQuest.marker.dispose();
         updateQuestUi(); saveGame();
       } }]);
     } else if (sideQuest.done) {
-      openDialog(nearest, '琴音常在，江湖路长。愿少侠每次听雨，都能想起这一方山谷。', [{ label: '告辞' }]);
+      openDialog(nearest, '琴音常在，江湖路长。愿少侠每次听曲，都能想起这一方桃花岛。', [{ label: '告辞' }]);
     } else {
-      openDialog(nearest, '谷中刀客尚未肃清，还请少侠留意。', [{ label: '知道了' }]);
+      openDialog(nearest, '岛中弃徒尚未肃清，还请少侠留意。', [{ label: '知道了' }]);
     }
   } else if (nearest.id === 'master') {
     if (quest.stage === 4 && quest.bossDead) {
       openDialog(nearest,
-        '残卷既归，老朽便将守了半生的剑谱心法补全赠你。江湖风云，从此有你一席之地。',
-        [{ label: '接过剑谱', action: () => {
+        '残卷既归，老朽便将守了半生的真经心法补全赠你。江湖风云，从此有你一席之地。',
+        [{ label: '接过真经', action: () => {
           advanceQuest(5);
           profile.coins += 300; gainXp(220);
-          toast('主线完成！获得《玄天剑谱》与 300 文钱', 'good');
+          learnManual('jiuyin');
+          toast('主线完成！获得《九阴真经》与 300 文钱', 'good');
         } }, { label: '容我准备' }]);
     } else {
-      openDialog(nearest, '藏经阁典籍万千，皆有缘者得之。想取剑谱，先问过自己的剑心。', [{ label: '领教' }]);
+      openDialog(nearest, '藏经阁典籍万千，皆有缘者得之。想取真经，先问过自己的武学之心。', [{ label: '领教' }]);
     }
   }
 }
@@ -694,13 +856,13 @@ function collectHerb(h) {
   gainXp(10);
   if (quest.stage === 1) {
     quest.herbs++;
-    toast(`采得云雾草（${quest.herbs}/3）`, 'good');
+    toast(`采得天山雪莲（${quest.herbs}/3）`, 'good');
     updateQuestUi();
     if (quest.herbs >= 3) {
-      toast('药草已齐，赶往黑风寨！', 'good');
+      toast('雪莲已齐，赶往白驼山！', 'good');
       advanceQuest(2);
     }
-  } else toast('采得一株云雾草', 'good');
+  } else toast('采得一株天山雪莲', 'good');
 }
 
 /* ---------------- UI ---------------- */
@@ -712,23 +874,24 @@ function switchHero(i) {
   heroRigs[i].group.position.set(player.x, player.y, player.z);
   heroRigs[i].setFacing(player.facing, 1, true);
   player.attackT = 0; player.dodgeT = 0;
-  toast(`切换同伴 · ${HEROES[i].name}`, '');
-  updateHud();
+  player.slamPending = false; // 切换角色时清除跃击标记，杜绝切人后误冒光圈
+  toast(`切换侠士 · ${HEROES[i].name}（奥义 ${Math.floor(heroStates[i].energy)}/100）`, '');
+  updateHud(); if (bagOpen) renderBag();
 }
 function updateHud() {
   const def = HEROES[currentHero], st = heroStates[currentHero];
   $('portrait').textContent = def.glyph;
   $('hero-name').textContent = def.name;
   $('hero-title').textContent = def.title;
-  $('level').textContent = `Lv.${profile.level}`;
-  $('exp').textContent = `${profile.xp} / ${100 + (profile.level - 1) * 60}`;
+  $('level').textContent = `Lv.${st.level}`;
+  $('exp').textContent = `${st.xp} / ${xpNeed(st.level)}`;
   $('hp-fill').style.width = `${clamp(st.hp / maxHp(), 0, 1) * 100}%`;
   $('mp-fill').style.width = `${clamp(st.mp / maxMp(), 0, 1) * 100}%`;
   $('hp-text').textContent = `${Math.ceil(st.hp)} / ${maxHp()}`;
   $('mp-text').textContent = `${Math.ceil(st.mp)} / ${maxMp()}`;
-  $('energy-fill').style.width = `${clamp(energy / 100, 0, 1) * 100}%`;
-  $('energy-text').textContent = `奥义 ${Math.floor(energy)} / 100`;
-  $('potion-count').textContent = potions;
+  $('energy-fill').style.width = `${clamp(st.energy / 100, 0, 1) * 100}%`;
+  $('energy-text').textContent = `${def.name} 奥义 ${Math.floor(st.energy)} / 100`;
+  $('potion-count').textContent = elixirs.jinchuang || 0;
   document.querySelectorAll('.hero-btn').forEach(b => b.classList.toggle('active', +b.dataset.hero === currentHero));
   def.skills.forEach((s, i) => {
     $(`skill-icon-${i}`).textContent = s.glyph;
@@ -736,7 +899,7 @@ function updateHud() {
   });
   $('skill-icon-2').textContent = def.ultimate.glyph;
   $('skill-name-2').textContent = def.ultimate.name;
-  $('skill-2').classList.toggle('ready', energy >= 100);
+  $('skill-2').classList.toggle('ready', st.energy >= 100);
 }
 function updateSkillCds(dt) {
   const st = heroStates[currentHero];
@@ -745,7 +908,46 @@ function updateSkillCds(dt) {
     if (v > 0) { slot.classList.add('cooling'); $(`cd-${i}`).textContent = v.toFixed(1); }
     else slot.classList.remove('cooling');
   }
-  $('cd-2').textContent = energy >= 100 ? '' : `${Math.floor(energy)}%`;
+  $('cd-2').textContent = st.energy >= 100 ? '' : `${Math.floor(st.energy)}%`;
+}
+
+function renderBag() {
+  const def = HEROES[currentHero], st = heroStates[currentHero];
+  const b = manualBonus();
+  $('bag-hero').innerHTML = `
+    <div class="bag-portrait">${def.glyph}</div>
+    <div>
+      <em>${def.name} · ${def.title}</em>
+      <span>等级 Lv.${st.level}　修为 ${st.xp}/${xpNeed(st.level)}　文钱 ${profile.coins}</span>
+      <span>门派绝学：${def.trait}</span>
+      <span>气血 ${Math.ceil(st.hp)}/${maxHp()}　内力 ${Math.ceil(st.mp)}/${maxMp()}　攻击 ${atk()}</span>
+      <span>奥义 ${Math.floor(st.energy)}/100　身法 ${runSpeed().toFixed(1)}　秘籍 ${manuals.size} 卷</span>
+    </div>`;
+  const ml = $('manual-list'); ml.innerHTML = '';
+  const owned = Object.keys(MANUALS).filter(id => manuals.has(id));
+  if (!owned.length) ml.innerHTML = '<div class="empty">尚未习得武学秘籍，开启场内宝箱可得</div>';
+  else owned.forEach(id => {
+    const m = MANUALS[id];
+    const d = document.createElement('div'); d.className = 'manual-item';
+    d.innerHTML = `<b>${m.glyph}</b><span><em>${m.name}</em><small>${m.desc}</small></span>`;
+    ml.appendChild(d);
+  });
+  const el = $('elixir-list'); el.innerHTML = '';
+  Object.values(ELIXIRS).forEach(e => {
+    const n = elixirs[e.id] || 0;
+    const btn = document.createElement('button');
+    btn.className = 'elixir-item' + (n ? '' : ' disabled');
+    btn.innerHTML = `<b>${e.glyph}</b><span><em>${e.name} ×${n}</em><small>${e.desc}</small></span>`;
+    btn.onclick = () => useElixir(e.id);
+    el.appendChild(btn);
+  });
+}
+function toggleBag() {
+  if (!started) return;
+  bagOpen = !bagOpen;
+  paused = bagOpen;
+  $('bag').classList.toggle('hidden', !bagOpen);
+  if (bagOpen) renderBag();
 }
 
 const mapCtx = $('minimap').getContext('2d');
@@ -775,6 +977,11 @@ function drawMinimap() {
   for (const h of herbs) if (!h.collected) {
     mapCtx.fillStyle = '#8ee6a0'; mapCtx.beginPath(); mapCtx.arc(px(h.x), py(h.z), 2, 0, 7); mapCtx.fill();
   }
+  // 宝箱
+  for (const c of chests) if (!c.opened) {
+    mapCtx.fillStyle = c.tier === 'rare' ? '#ffd98a' : '#b8e6c0';
+    mapCtx.fillRect(px(c.x) - 2.5, py(c.z) - 2.5, 5, 5);
+  }
   // NPC
   for (const n of npcs) {
     mapCtx.fillStyle = '#f2cf72'; mapCtx.beginPath(); mapCtx.arc(px(n.x), py(n.z), 2.6, 0, 7); mapCtx.fill();
@@ -795,6 +1002,15 @@ function drawMinimap() {
     mapCtx.strokeStyle = '#9fd3b0'; mapCtx.lineWidth = 1.5;
     mapCtx.beginPath(); mapCtx.arc(px(st.x), py(st.z), 5 + Math.sin(performance.now() / 300) * 1.2, 0, 7); mapCtx.stroke();
   }
+  // 同场侠士（联机）：取插值后的实际渲染坐标，与小地图和画面保持一致
+  if (remotePlayers.size) {
+    for (const rp of remotePlayers.values()) {
+      if (!rp.rig.group.visible) continue;   // AOI 区域外不画小地图点
+      const p = rp.rig.group.position;
+      mapCtx.fillStyle = '#7fd7ff'; mapCtx.strokeStyle = '#153643'; mapCtx.lineWidth = 1;
+      mapCtx.beginPath(); mapCtx.arc(px(p.x), py(p.z), 3.2, 0, 7); mapCtx.fill(); mapCtx.stroke();
+    }
+  }
   // 玩家
   mapCtx.save();
   mapCtx.translate(px(player.x), py(player.z));
@@ -810,6 +1026,43 @@ let moveDir = null;
 let last = performance.now(), elapsed = 0, saveTimer = 0;
 let interactCandidates = [];
 
+/* 在线内力恢复：每位侠士独立回复，上限按各自 maxMp（含秘籍加成）夹取 */
+let mpDirty = false;
+function tickRegen(seconds) {
+  if (!(seconds > 0)) return;
+  mpDirty = false;
+  for (let i = 0; i < heroStates.length; i++) {
+    const r = regenOnline(heroStates[i].mp, maxMp(i), seconds);
+    if (r.changed) { heroStates[i].mp = r.value; if (i === currentHero) mpDirty = true; }
+  }
+}
+
+/* 页面隐藏/切标签：按墙钟离线结算，回来后固化时间戳，避免后台被降帧导致漏算 */
+function handleVisibility() {
+  const hidden = document.hidden;
+  if (!hidden) {
+    last = performance.now();
+    if (started && !paused) settleVisibleGap();
+  } else if (started) {
+    hiddenAt = Date.now(); // 记录离开关卡时刻
+    saveGame(); // 离开前先固化存档时间戳
+  }
+}
+/* 轻量刷新：仅内力条，避免每帧重绘整个 HUD */
+function updateMpBar() {
+  const st = heroStates[currentHero];
+  $('mp-fill').style.width = `${clamp(st.mp / maxMp(), 0, 1) * 100}%`;
+  $('mp-text').textContent = `${Math.ceil(st.mp)} / ${maxMp()}`;
+}
+let hiddenAt = 0;
+function settleVisibleGap() {
+  const now = Date.now();
+  if (!hiddenAt) { hiddenAt = now; return; }
+  const settle = settleAllOffline(heroStates, i => maxMp(i), hiddenAt, now);
+  hiddenAt = 0;
+  if (settle.restored > 0) { updateHud(); saveGame(); }
+}
+
 function updatePlayer(dt) {
   const def = HEROES[currentHero], st = heroStates[currentHero];
   st.cd[0] = Math.max(0, st.cd[0] - dt);
@@ -818,7 +1071,7 @@ function updatePlayer(dt) {
   player.hurtT = Math.max(0, player.hurtT - dt);
   if (player.attackT > 0) {
     player.attackT -= dt;
-    if (!player.attackHit && player.attackT < 0.24) { player.attackHit = true; applyBasicDamage(); }
+    if (!player.attackHit && player.attackT < (def.attackDuration || 0.42) * 0.55) { player.attackHit = true; applyBasicDamage(); }
   }
 
   let fwd = clamp((keys.w ? 1 : 0) - (keys.s ? 1 : 0) + touchMove.z, -1, 1);
@@ -837,7 +1090,7 @@ function updatePlayer(dt) {
     player.x = fixed.x; player.z = fixed.z;
     player.speed = 19;
   } else {
-    let spd = def.runSpeed * (keys.shift ? 1.35 : 1);
+    let spd = runSpeed() * (keys.shift ? 1.35 : 1);
     if (player.attackT > 0) spd *= 0.42;
     if (moveDir) {
       const nx = player.x + mx * spd * dt;
@@ -850,6 +1103,9 @@ function updatePlayer(dt) {
   }
 
   const gy = groundHeight(player.x, player.z);
+  // 记录本帧开始前是否真正腾空：走过起伏地面时 onGround 仍为 true，只是 y>gy，
+  // 不应被当作“落地”。萧峰的震地只在真正跳跃/滞空落地时触发。
+  const wasAirborne = !player.onGround;
   if (!player.onGround || player.y > gy) {
     player.vy -= 25 * dt;
     player.y += player.vy * dt;
@@ -859,26 +1115,30 @@ function updatePlayer(dt) {
     if (player.y <= gy) {
       player.y = gy; player.vy = 0; player.onGround = true;
       player.jumpCount = 0;
-      if (def.style === 'brute') {
-        effects.ring(player.x, player.z, 6, 0xe8c27a, 0.45);
+      // 震地：必须同时满足「本帧前真正腾空」+「本次是萧峰主动跃击」才触发。
+      // 走路下坡、地形起伏、切换角色残留标记都不会误冒光圈。
+      if (def.style === 'brute' && wasAirborne && player.slamPending) {
+        effects.landImpact(player.x, player.y, player.z, 0xe8c27a);
         for (const e of enemies) {
           if (e.alive && Math.hypot(e.x - player.x, e.z - player.z) < 5) {
-            const dmg = e.takeDamage(8 + profile.level * 2, player.x, player.z);
+            const dmg = e.takeDamage(8 + st.level * 2, player.x, player.z);
             damageNumber(e.x, terrainHeight(e.x, e.z) + 2.8, e.z, dmg);
             addEnergy(dmg * 0.2); checkEnrage(e);
             onEnemyKilled(e);
           }
         }
       }
+      player.slamPending = false; // 落地即消费，避免残留到下一次走路
+      player.jumpT = 0;
     }
-  } else { player.y = gy; player.onGround = true; }
+  } else { player.y = gy; player.onGround = true; player.slamPending = false; }
 
   const rig = heroRigs[currentHero];
   rig.group.position.set(player.x, player.y, player.z);
   rig.setFacing(player.facing, dt);
   if (player.attackT > 0) {
     player.mode = 'attack';
-    rig.update({ mode: 'attack', attackPhase: 1 - player.attackT / 0.42 }, elapsed, dt);
+    rig.update({ mode: 'attack', attackPhase: 1 - player.attackT / (def.attackDuration || 0.42) }, elapsed, dt);
   } else if (!player.onGround) {
     player.mode = 'jump';
     const jp = clamp(1 - player.vy / def.jumpPower, 0, 1);
@@ -897,10 +1157,14 @@ function updatePlayer(dt) {
     if (!h.collected && dist2(h.x, h.z, player.x, player.z) < 2.4 * 2.4 && quest.stage === 1) collectHerb(h);
   }
 
-  // 交互提示
+  // 交互提示：宝箱优先
   interactCandidates = npcs.filter(n => Math.hypot(n.x - player.x, n.z - player.z) < 4.2);
   const hint = $('interact-hint');
-  if (interactCandidates.length && !dialogOpen) {
+  const nearChest = chests.find(c => !c.opened && Math.hypot(c.x - player.x, c.z - player.z) < 3.2);
+  if (nearChest && !dialogOpen) {
+    hint.classList.add('show');
+    hint.innerHTML = `按 <b>E</b> 开启${nearChest.tier === 'rare' ? '珍稀' : ''}宝箱`;
+  } else if (interactCandidates.length && !dialogOpen) {
     hint.classList.add('show');
     hint.innerHTML = `按 <b>E</b> 与 ${interactCandidates[0].name} 交谈`;
   } else hint.classList.remove('show');
@@ -908,7 +1172,6 @@ function updatePlayer(dt) {
 
 function updateCamera(dt) {
   const focus = new THREE.Vector3(player.x, player.y + 1.9, player.z);
-  // 避免镜头穿进大型建筑
   let allowed = cam.dist;
   const dx = Math.sin(cam.yaw), dz = Math.cos(cam.yaw);
   for (let s = 0.3; s <= 1.01; s += 0.1) {
@@ -941,12 +1204,17 @@ function updateCamera(dt) {
 
 function loop(now) {
   requestAnimationFrame(loop);
-  const dt = Math.min((now - last) / 1000, 0.05);
+  // 墙钟与帧时钟分离：dt 仅驱动动画（clamp 防跳帧），真实间隔用于内力恢复
+  const realDt = Math.min((now - last) / 1000, 0.5);
+  const dt = Math.min(realDt, 0.05);
   last = now;
+  quality.tick(realDt * 1000, now);
   if (!started || paused) {
     renderer.render(scene, camera);
     return;
   }
+  // 在线调息：按真实经过时间恢复所有侠士内力；页面隐藏由 visibilitychange 单独结算
+  tickRegen(realDt);
   const scale = hitStop > 0 ? 0.16 : 1;
   hitStop = Math.max(0, hitStop - dt);
   const gdt = dt * scale;
@@ -958,20 +1226,256 @@ function loop(now) {
     n.update(elapsed, active);
   }
   for (const h of herbs) h.update(elapsed);
+  for (const c of chests) c.update(elapsed);
   quest.marker?.update(elapsed);
   sideQuest.marker?.update(elapsed);
   effects.update(gdt);
-  world.update(elapsed);
+  world.update(elapsed, player);
+  updateRemotes(dt);
   updateCamera(dt);
   updateSkillCds(dt);
+  if (mpDirty) updateMpBar();
   drawMinimap();
   renderer.render(scene, camera);
+  // 联机状态上报：100ms 节流，仅在联机且已加入房间时发送
+  if (net.status === 'online' && net.roomId) {
+    netSyncTimer += dt;
+    if (netSyncTimer > 0.1) {
+      netSyncTimer = 0;
+      const st = heroStates[currentHero];
+      net.updateState({
+        heroIndex: currentHero, x: player.x, z: player.z,
+        facing: player.facing, hp: Math.ceil(st.hp), mp: Math.ceil(st.mp),
+        energy: Math.floor(st.energy), level: st.level, xp: st.xp,
+        action: player.attackT > 0 ? 'attack' : player.mode,
+      });
+    }
+  }
   saveTimer += dt;
   if (saveTimer > 20) { saveTimer = 0; saveGame(); }
 }
 
+/* ==================== 联机系统 ==================== */
+const remotePlayers = new Map();   // playerId -> { rig, label, name, state, targetX, targetZ, facing, heroIndex }
+let netSyncTimer = 0;
+
+function remoteRigFor(heroIndex) {
+  const def = HEROES[clamp(heroIndex || 0, 0, HEROES.length - 1)];
+  const rig = createHumanoid({ ...def, scale: 0.98, bun: false });
+  rig.group.traverse(o => { if (o.isMesh) o.castShadow = false; }); // 远端玩家不投影，省开销
+  scene.add(rig.group);
+  return rig;
+}
+
+function ensureRemote(playerId, state) {
+  let rp = remotePlayers.get(playerId);
+  if (!rp) {
+    const hi = clamp(state?.heroIndex || 0, 0, HEROES.length - 1);
+    rp = { rig: remoteRigFor(hi), heroIndex: hi, label: null, name: '', state: state || {},
+      interp: new RemoteInterpolator(), facing: 0 };
+    const label = document.createElement('div');
+    label.className = 'remote-label';
+    $('app').appendChild(label);
+    rp.label = label;
+    remotePlayers.set(playerId, rp);
+  }
+  return rp;
+}
+
+function removeRemote(playerId) {
+  const rp = remotePlayers.get(playerId);
+  if (!rp) return;
+  scene.remove(rp.rig.group);
+  rp.label?.remove();
+  rp.interp?.reset();
+  remotePlayers.delete(playerId);
+}
+
+function onPeerState(playerId, state) {
+  if (!state) return;
+  const rp = ensureRemote(playerId, state);
+  // 切换侠士是离散事件，立即重建模型，不参与插值
+  if (Number.isInteger(state.heroIndex) && state.heroIndex !== rp.heroIndex) {
+    scene.remove(rp.rig.group);
+    rp.rig = remoteRigFor(clamp(state.heroIndex, 0, HEROES.length - 1));
+    rp.heroIndex = state.heroIndex;
+  }
+  if (state.hp != null) rp.state.hp = state.hp;
+  // 只把有限数值写入快照缓冲（服务端合并后广播的是完整状态）
+  const snap = {};
+  for (const k of ['x', 'z', 'facing', 'hp', 'mp', 'energy', 'speed', 'heroIndex', 'level']) {
+    if (Number.isFinite(state[k])) snap[k] = state[k];
+  }
+  if (!Object.keys(snap).length) return;
+  const first = rp.interp.buffer.size === 0;
+  rp.interp.push(snap, performance.now());
+  if (first && Number.isFinite(snap.x) && Number.isFinite(snap.z)) {
+    // 首个快照直接落位，避免从世界原点滑过去；同时对齐 renderTime
+    rp.rig.group.position.set(snap.x, groundHeight(snap.x, snap.z), snap.z);
+    if (Number.isFinite(snap.facing)) rp.facing = snap.facing;
+    rp.interp.lastFrame = { x: snap.x, z: snap.z };
+    rp.interp.renderTime = performance.now() - rp.interp.delay;
+  }
+}
+
+function onRoster(peers) {
+  const alive = new Set(peers.map(p => p.playerId));
+  for (const id of [...remotePlayers.keys()]) if (!alive.has(id)) removeRemote(id);
+  peers.forEach(p => {
+    const rp = ensureRemote(p.playerId, p.state || {});
+    rp.name = p.name || '侠士';
+    rp.label.textContent = rp.name;
+    if (p.state) onPeerState(p.playerId, p.state);
+  });
+  renderNetRoster(peers);
+}
+
+const AOI_RADIUS = 100; // 与服务端 AOI_RADIUS 一致：区域外不渲染远端模型（Net Forge 的兴趣区域思路）
+
+function updateRemotes(dt) {
+  const now = performance.now();
+  for (const rp of remotePlayers.values()) {
+    // 快照插值：渲染在「过去」，用两个已到达快照之间插值，天然吸收抖动与乱序
+    const s = rp.interp.sample(now);
+    const moving = !!(s && s.moving);
+    if (s && Number.isFinite(s.x) && Number.isFinite(s.z)) {
+      rp.rig.group.position.set(s.x, groundHeight(s.x, s.z), s.z);
+      if (Number.isFinite(s.facing)) rp.facing = s.facing;
+    }
+    // AOI：超出兴趣区域隐藏模型/名牌并跳过动画，靠近后服务端恢复转发即自动出现
+    const inAoi = Math.hypot(rp.rig.group.position.x - player.x,
+                             rp.rig.group.position.z - player.z) <= AOI_RADIUS;
+    rp.rig.group.visible = inAoi;
+    if (!inAoi) { rp.label.style.display = 'none'; continue; }
+    rp.rig.setFacing(rp.facing, dt);
+    rp.rig.update({ mode: moving ? 'run' : 'idle', speed: moving ? 6 : 0, runSpeed: 8 }, elapsed, dt);
+    // 名牌跟随投影
+    const v = new THREE.Vector3(rp.rig.group.position.x, groundHeight(rp.rig.group.position.x, rp.rig.group.position.z) + 2.9, rp.rig.group.position.z).project(camera);
+    if (v.z > 1) { rp.label.style.display = 'none'; }
+    else {
+      rp.label.style.display = '';
+      rp.label.style.left = `${(v.x * 0.5 + 0.5) * window.innerWidth}px`;
+      rp.label.style.top = `${(-v.y * 0.5 + 0.5) * window.innerHeight}px`;
+    }
+  }
+}
+
+const net = new NetClient({
+  onStatus(status) {
+    const badge = $('net-badge');
+    const statusText = { offline: '单机', connecting: '连接中…', online: '已联机', reconnecting: '重连中…', error: '单机模式' };
+    badge.textContent = statusText[status] || status;
+    badge.className = `panel net-badge ${status === 'online' ? 'online' : 'offline'} hidden`;
+    if (status === 'online' || status === 'reconnecting') badge.classList.remove('hidden');
+    $('net-status').textContent = statusText[status] || status;
+    $('net-status').className = `net-status ${status}`;
+    if (status === 'online') toast('已接入联机江湖', 'good');
+  },
+  onRooms(rooms) { renderNetRooms(rooms); },
+  onRoster(peers) { onRoster(peers); },
+  onPeerState(pid, state) { onPeerState(pid, state); },
+  onPeerLeft(pid) { removeRemote(pid); },
+  onWelcome(m) {
+    $('net-self').textContent = `${m.playerId?.slice(0, 6) || ''}`;
+  },
+  onRoomJoined(rid) {
+    toast(`已加入房间 ${rid.slice(0, 6)}`, 'good');
+    $('net-current-room').textContent = rid.slice(0, 8);
+    $('net-watch-tip').textContent = '';
+  },
+  onWatching(rid) {
+    toast('已转为旁观，可查看同场侠士', 'good');
+    $('net-current-room').textContent = rid.slice(0, 8);
+    $('net-watch-tip').textContent = '（旁观中）';
+  },
+  onRoomFull(m) {
+    // 借鉴 DISCBALL3D：满员不让进就自动转旁观，不把用户挡在门外
+    net.watchRoom(m.roomId, $('net-password').value.trim());
+  },
+  onError(msg) { toast(msg, 'bad'); },
+});
+
+const escHtml = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function roomPassword(locked) {
+  let pwd = $('net-password').value.trim();
+  // 口令房优先用输入框；没填则弹窗询问，避免误入
+  if (locked && !pwd) pwd = window.prompt('该房间设有口令，请输入', '') || '';
+  return pwd;
+}
+
+function renderNetRooms(rooms) {
+  const box = $('net-rooms');
+  if (!rooms.length) { box.innerHTML = '<div class="room-item"><small>暂无房间，创建一个吧</small></div>'; return; }
+  box.innerHTML = rooms.map(r => `
+    <div class="room-item">
+      <div class="grow"><b>${escHtml(r.name || '无名房间')}</b> <small>· ${r.count} 人 ${r.hasPassword ? '🔒 需口令' : ''}</small></div>
+      <button data-room="${r.id}" data-lock="${r.hasPassword ? 1 : 0}">加入</button>
+      <button data-watch="${r.id}" data-lock="${r.hasPassword ? 1 : 0}">旁观</button>
+    </div>`).join('');
+  box.querySelectorAll('button[data-room]').forEach(b => {
+    b.addEventListener('click', () => net.joinRoom(b.dataset.room, roomPassword(b.dataset.lock === '1')));
+  });
+  box.querySelectorAll('button[data-watch]').forEach(b => {
+    b.addEventListener('click', () => net.watchRoom(b.dataset.watch, roomPassword(b.dataset.lock === '1')));
+  });
+}
+
+function renderNetRoster(peers) {
+  const box = $('net-players');
+  box.innerHTML = peers.length ? peers.map(p => {
+    const st = p.state || {};
+    const hi = clamp(st.heroIndex || 0, 0, HEROES.length - 1);
+    return `<div class="player-item">
+      <span class="player-glyph">${HEROES[hi].glyph}</span>
+      <div class="grow"><b>${escHtml(p.name || '侠士')}</b> <small>Lv.${st.level || 1} · ${HEROES[hi].name}</small></div>
+      <span class="player-dot ${p.online === false ? 'off' : ''}"></span>
+    </div>`;
+  }).join('') : '<div class="player-item"><small>房间内暂无其他侠士</small></div>';
+}
+
+function setupNetUi() {
+  $('net-btn').addEventListener('click', () => $('net-panel').classList.remove('hidden'));
+  $('net-close').addEventListener('click', () => $('net-panel').classList.add('hidden'));
+  $('net-connect').addEventListener('click', () => {
+    if (net.status === 'online' || net.status === 'connecting') return;
+    net.connect();
+  });
+  $('net-create').addEventListener('click', () => {
+    if (net.status !== 'online') { toast('请先连接联机服务', 'bad'); return; }
+    net.createRoom('江湖客栈', $('net-password').value.trim());
+  });
+  $('net-refresh').addEventListener('click', () => net.refreshRooms());
+  $('net-invite').addEventListener('click', () => {
+    if (!net.roomId) { toast('请先加入或创建房间', 'bad'); return; }
+    const u = new URL(location.href);
+    u.searchParams.set('room', net.roomId);
+    u.searchParams.delete('pwd');
+    const link = u.toString();
+    const fallback = () => { try { window.prompt('复制邀请链接发给同好', link); } catch {} };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(link)
+        .then(() => toast('邀请链接已复制，发给同好即可同场', 'good')).catch(fallback);
+    } else fallback();
+  });
+  $('net-watch').addEventListener('click', () => {
+    if (net.status !== 'online') { toast('请先连接联机服务', 'bad'); return; }
+    if (!net.roomId) { toast('请先加入房间，或用列表中的「旁观」', 'bad'); return; }
+    net.watchRoom(net.roomId, $('net-password').value.trim());
+  });
+  $('net-leave').addEventListener('click', () => {
+    net.leaveRoom(); $('net-watch-tip').textContent = ''; toast('已离开房间');
+  });
+  $('net-badge').addEventListener('click', () => {
+    $('net-panel').classList.remove('hidden');
+    net.refreshRooms();
+  });
+}
+
 function toggleHelp() {
   if (!started) return;
+  if (bagOpen) toggleBag();
   paused = !paused;
   $('help').classList.toggle('hidden', !paused);
 }
@@ -985,16 +1489,24 @@ function begin(useSave) {
     rig.setFacing(player.facing, 1, true);
     refreshMarker(); refreshSideMarker();
     toast('已续上上次江湖进度', 'good');
+    if (legacyLoaded) { legacyLoaded = false; setTimeout(() => toast('旧存档已兼容升级为当前版本', 'good'), 800); }
   } else {
     heroRigs.forEach((r, i) => { r.group.visible = i === 0; });
-    toast('主线开启 · 前往村长家打听消息', 'good');
+    toast('主线开启 · 前往牛家村村长家打听消息', 'good');
   }
   updateHud(); updateQuestUi();
+  if (useSave && offlineReport && offlineReport.restored > 0.5) {
+    const mins = Math.max(1, Math.round(offlineReport.seconds / 60));
+    toast(`闭关调息 ${mins} 分钟，内力回复 ${Math.ceil(offlineReport.restored)} 点`, 'good');
+  }
+  offlineReport = null;
   cam.target.set(player.x, player.y + 1.9, player.z);
   camera.position.set(player.x + Math.sin(cam.yaw) * 12, player.y + 7, player.z + Math.cos(cam.yaw) * 12);
   camera.lookAt(cam.target);
   $('intro').classList.add('hidden');
-  started = true; paused = false;
+  started = true; paused = false; bagOpen = false;
+  $('bag').classList.add('hidden');
+  $('help').classList.add('hidden');
   initAudio(); sfx.level();
   saveGame();
 }
@@ -1006,22 +1518,48 @@ function boot() {
   updateHud(); updateQuestUi(); refreshMarker();
   try {
     const d = JSON.parse(localStorage.getItem(SAVE_KEY));
-    if (d && d.v === 2) $('continue-btn').classList.remove('hidden');
+    if (d && Number.isFinite(d.v) && d.v <= 3) $('continue-btn').classList.remove('hidden');
   } catch { /* 忽略 */ }
   document.querySelectorAll('.hero-btn').forEach(b => b.addEventListener('click', () => switchHero(+b.dataset.hero)));
-  document.querySelectorAll('.skill-slot').forEach((s, i) => s.addEventListener('click', () => i === 2 ? castUltimate() : castSkill(i)));
+  document.querySelectorAll('.skill-slot').forEach((s, i) => s.addEventListener('click', () => { if (!paused && !bagOpen) i === 2 ? castUltimate() : castSkill(i); }));
   $('start-btn').addEventListener('click', () => begin(false));
   $('continue-btn').addEventListener('click', () => begin(true));
   $('resume-btn').addEventListener('click', toggleHelp);
+  $('bag-btn').addEventListener('click', toggleBag);
+  $('bag-close').addEventListener('click', toggleBag);
   setupTouch();
-  window.addEventListener('beforeunload', saveGame);
+  setupNetUi();
+  // 邀请链接 ?room=xxx 自动接入（借鉴 DISCBALL3D「join a room from a link」）
+  try {
+    const params = new URLSearchParams(location.search);
+    const inviteRoom = params.get('room');
+    if (inviteRoom) {
+      const pwd = params.get('pwd') || '';
+      $('net-panel').classList.remove('hidden');
+      $('net-password').value = pwd;
+      toast('检测到邀请链接，正在接入江湖…', 'good');
+      net.connect();
+      let tries = 0;
+      const tryJoin = () => {
+        if (net.status === 'online') net.joinRoom(inviteRoom, pwd);
+        else if (net.status !== 'error' && ++tries < 40) setTimeout(tryJoin, 200);
+      };
+      setTimeout(tryJoin, 200);
+      history.replaceState(null, '', location.pathname);
+    }
+  } catch { /* 无 URL / history 能力时忽略 */ }
+  window.addEventListener('beforeunload', () => { saveGame(); net.disconnect(); });
+  document.addEventListener('visibilitychange', handleVisibility);
   window.__game = {
-    player, quest, sideQuest, profile, heroStates, enemies, npcs, herbs, effects, world,
-    switchHero, castSkill, castUltimate, usePotion, interact, collectHerb, saveGame, loadGame,
-    onEnemyKilled, checkEnrage,
-    get energy() { return energy; }, get potions() { return potions; },
-    setEnergy(v) { energy = clamp(v, 0, 100); updateHud(); },
+    player, quest, sideQuest, profile, heroStates, enemies, npcs, herbs, chests, manuals, elixirs, effects, world, net, remotePlayers, quality,
+    switchHero, castSkill, castUltimate, useElixir, usePotion, interact, openChest, learnManual, collectHerb, saveGame, loadGame,
+    onEnemyKilled, checkEnrage, toggleBag,
+    get energy() { return heroStates[currentHero].energy; },
+    setEnergy(v) { heroStates[currentHero].energy = clamp(v, 0, 100); updateHud(); },
+    get qualityStats() { return quality.stats; },
   };
+  // 预热着色器：开场前把材质编译掉，避免首次释放绝学/奥义特效时卡顿
+  prewarmShaders(renderer, scene, camera);
   requestAnimationFrame(loop);
 }
 boot();

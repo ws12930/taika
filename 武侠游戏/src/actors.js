@@ -1,13 +1,22 @@
 import * as THREE from 'three';
 import { terrainHeight, clamp, lerp, angleLerp } from './config.js';
 
-const lam = (c, e = {}) => new THREE.MeshLambertMaterial({ color: c, ...e });
+/* ---- 共享缓存：材质与几何按 key 复用，显著降低 draw call 状态切换与 GPU 上传 ---- */
+const matCache = new Map();
+function lam(c, e = {}) {
+  const col = (c && c.isColor) ? c.getHex() : c;
+  const key = `${col}|${JSON.stringify(e)}`;
+  let m = matCache.get(key);
+  if (!m) { m = new THREE.MeshLambertMaterial({ color: col, ...e }); matCache.set(key, m); }
+  return m;
+}
 const geoCache = {};
 function G(key, make) { if (!geoCache[key]) geoCache[key] = make(); return geoCache[key]; }
 
-function mesh(geo, mat, parent, x = 0, y = 0, z = 0) {
+/* shadow=false 用于眼睛/纹饰/流苏等小件：只让主体投影，减少阴影贴图绘制 */
+function mesh(geo, mat, parent, x = 0, y = 0, z = 0, shadow = true) {
   const m = new THREE.Mesh(geo, mat);
-  m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m;
+  m.position.set(x, y, z); m.castShadow = shadow; parent.add(m); return m;
 }
 
 function makeWeapon(kind, hand, colors) {
@@ -51,6 +60,20 @@ function makeWeapon(kind, hand, colors) {
     mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.5, 6), dark, hand, 0, 0.5, 0);
     const blade = mesh(new THREE.TorusGeometry(0.42, 0.07, 5, 12, Math.PI * 1.15), metal, hand, 0.3, 1.2, 0);
     blade.rotation.z = -0.4;
+  } else if (kind === 'claw') {
+    // 九阴白骨爪：手腕护具 + 三缕银爪
+    mesh(new THREE.CylinderGeometry(0.14, 0.12, 0.32, 7), lam(0xb9c4c9, { emissive: 0x33474f, emissiveIntensity: 0.4 }), hand, 0, -0.12, 0);
+    for (let i = -1; i <= 1; i++) {
+      const claw = mesh(new THREE.ConeGeometry(0.035, 0.62, 4), lam(0xdfeaee, { emissive: 0x6f8f9c, emissiveIntensity: 0.5 }), hand, i * 0.09, -0.55, 0.04);
+      claw.rotation.x = 0.22;
+      claw.rotation.z = i * 0.12;
+    }
+  } else if (kind === 'flute') {
+    // 玉箫
+    const jade = lam(0xd8e8d2, { emissive: 0x4f7d68, emissiveIntensity: 0.35 });
+    mesh(new THREE.CylinderGeometry(0.055, 0.052, 1.25, 10), jade, hand, 0, 0.42, 0).rotation.z = 0.28;
+    for (let i = 0; i < 6; i++) mesh(new THREE.SphereGeometry(0.028, 5, 4), lam(0x2f4a3a), hand, -0.02 + i * 0.008, 0.12 + i * 0.13, 0.055).rotation.z = 0.28;
+    mesh(new THREE.TorusGeometry(0.075, 0.018, 5, 10), gold, hand, 0.07, 0.95, 0).rotation.y = Math.PI / 2;
   }
 }
 
@@ -92,46 +115,99 @@ export function createHumanoid(cfg = {}) {
     new THREE.MeshLambertMaterial({ color: darkRobe.color, side: THREE.DoubleSide }), cape, 0, -0.72, 0);
   capeMesh.rotation.x = -0.16;
 
-  const head = new THREE.Group();
-  head.position.y = 0.96; body.add(head);
-  mesh(new THREE.SphereGeometry(0.31, 14, 11), skinMat, head);
-  mesh(new THREE.SphereGeometry(0.325, 14, 9, 0, Math.PI * 2, 0, Math.PI * 0.52), hairMat, head, 0, 0.06, 0);
-  if (cfg.bun !== false) {
-    mesh(new THREE.SphereGeometry(0.16, 9, 7), hairMat, head, 0, 0.36, -0.05);
+  // 腰间佩玉与衣带：武林人士的随身玉佩
+  const jadeMat = lam(0x8fd3c2, { emissive: 0x2c6d5d, emissiveIntensity: 0.35 });
+  mesh(new THREE.OctahedronGeometry(0.13, 0), jadeMat, body, 0, -0.36, 0.42);
+  for (const s of [-1, 1]) {
+    const ribbon = mesh(new THREE.PlaneGeometry(0.16, 0.95), lam(colors.trim, { side: THREE.DoubleSide }), body, s * 0.17, -0.86, 0.35);
+    ribbon.rotation.z = s * 0.12; ribbon.rotation.x = 0.1;
+  }
+  // 力士肩甲
+  if (style === 'brute') {
     for (const s of [-1, 1]) {
-      const strand = mesh(new THREE.CylinderGeometry(0.035, 0.02, 0.5, 5), hairMat, head, s * 0.24, 0.02, -0.18);
-      strand.rotation.z = s * 0.18;
+      const pad = mesh(new THREE.SphereGeometry(0.26, 8, 6), lam(0x7a6248, { emissive: 0x30261a, emissiveIntensity: 0.25 }), body, s * 0.6, 0.5, 0);
+      pad.scale.set(1.1, 0.55, 1.05);
+      mesh(new THREE.TorusGeometry(0.2, 0.03, 4, 10), lam(0xcaa75c), body, s * 0.6, 0.38, 0).rotation.x = Math.PI / 2;
     }
   }
-  // 五官
-  const eyeMat = lam(0x1e1a16);
-  for (const s of [-1, 1]) {
-    mesh(new THREE.SphereGeometry(0.035, 6, 5), eyeMat, head, s * 0.11, 0.02, 0.29);
-    const brow = mesh(new THREE.BoxGeometry(0.13, 0.025, 0.02), hairMat, head, s * 0.11, 0.11, 0.29);
-    brow.rotation.z = -s * 0.12;
+
+  // 脖颈 + 缩小的头部：头身比从约 4.7 拉长到接近 5.6，武侠身形更挺拔
+  const neck = mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.22, 8), skinMat, body, 0, 0.67, 0);
+  const head = new THREE.Group();
+  head.position.y = 0.98; head.scale.setScalar(0.9); body.add(head);
+  mesh(G('head', () => new THREE.SphereGeometry(0.31, 16, 12)), skinMat, head);
+  // 下颌：让脸型由纯圆球变为略带棱角的鹅蛋脸
+  const jaw = mesh(G('jaw', () => new THREE.SphereGeometry(0.27, 12, 9)), skinMat, head, 0, -0.09, 0.05);
+  jaw.scale.set(0.92, 0.82, 0.95);
+  mesh(G('haircap', () => new THREE.SphereGeometry(0.325, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5)), hairMat, head, 0, 0.05, 0);
+  if (cfg.bun !== false) {
+    mesh(G('bun', () => new THREE.SphereGeometry(0.16, 10, 8)), hairMat, head, 0, 0.36, -0.05);
+    for (const s of [-1, 1]) {
+      const strand = mesh(G('strand', () => new THREE.CylinderGeometry(0.035, 0.02, 0.5, 5)), hairMat, head, s * 0.24, 0.02, -0.18, false);
+      strand.rotation.z = s * 0.18;
+      // 鬓角：垂至颊侧的发丝，强化脸型轮廓
+      const sideburn = mesh(G('sideburn', () => new THREE.BoxGeometry(0.05, 0.26, 0.08)), hairMat, head, s * 0.27, -0.09, 0.02, false);
+      sideburn.rotation.z = s * 0.08;
+    }
   }
-  mesh(new THREE.ConeGeometry(0.035, 0.1, 4), skinMat, head, 0, -0.04, 0.31).rotation.x = Math.PI / 2;
-  mesh(new THREE.BoxGeometry(0.1, 0.018, 0.02), lam(0x8b5a55), head, 0, -0.14, 0.29);
+  // 五官：瞳孔带高光点，眉形按流派微调，鼻梁立体
+  const eyeMat = lam(0x1a1714);
+  const eyeGlint = lam(0xf4f0e2, { emissive: 0x554e3a, emissiveIntensity: 0.3 });
+  for (const s of [-1, 1]) {
+    mesh(G('eye', () => new THREE.SphereGeometry(0.037, 7, 6)), eyeMat, head, s * 0.11, 0.02, 0.28, false);
+    mesh(G('glint', () => new THREE.SphereGeometry(0.011, 5, 4)), eyeGlint, head, s * 0.098, 0.032, 0.312, false);
+    const brow = mesh(G('brow', () => new THREE.BoxGeometry(0.14, 0.026, 0.02)), hairMat, head, s * 0.11, 0.115, 0.285, false);
+    brow.rotation.z = -s * (style === 'brute' ? 0.22 : 0.12);
+  }
+  mesh(G('nose', () => new THREE.ConeGeometry(0.035, 0.11, 4)), skinMat, head, 0, -0.04, 0.305, false).rotation.x = Math.PI / 2;
+  mesh(G('mouth', () => new THREE.BoxGeometry(0.1, 0.016, 0.02)), lam(0x8b5a55), head, 0, -0.145, 0.285, false);
+  // 力士（萧峰）加络腮胡，刺客流派蒙面，剑客无须——流派辨识度
+  if (style === 'brute') {
+    for (const s of [-1, 1]) {
+      const whisker = mesh(G('whisker', () => new THREE.BoxGeometry(0.09, 0.2, 0.07)), hairMat, head, s * 0.25, -0.12, 0.06, false);
+      whisker.rotation.z = s * 0.2;
+    }
+  } else if (style === 'shadow') {
+    const mask = mesh(G('mask', () => new THREE.BoxGeometry(0.42, 0.14, 0.1)), lam(0x3a3040), head, 0, -0.13, 0.26, false);
+    mask.scale.z = 0.8;
+  }
+  // 发冠与玉簪：按门派区分色泽
+  if (cfg.bun !== false) {
+    const crownColor = style === 'sword' ? 0xe3d9b6 : style === 'shadow' ? 0xc9aede : 0x8f7a52;
+    const crown = mesh(G('crown', () => new THREE.CylinderGeometry(0.14, 0.16, 0.13, 8)), lam(crownColor, { emissive: 0x4a3f28, emissiveIntensity: 0.3 }), head, 0, 0.4, -0.04, false);
+    crown.scale.z = 0.85;
+    const pin = mesh(G('pin', () => new THREE.CylinderGeometry(0.018, 0.018, 0.5, 5)), lam(0xd4b46a), head, 0, 0.4, -0.04, false);
+    pin.rotation.x = Math.PI / 2;
+  }
 
   function makeArm(side) {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.58, 0.42, 0); body.add(pivot);
-    mesh(new THREE.CylinderGeometry(0.15, 0.13, 0.52, 7), robeMat, pivot, 0, -0.26, 0);
+    // 宽袖：上臂袖口呈喇叭形，增加衣袂层次
+    mesh(G('armUpper', () => new THREE.CylinderGeometry(0.15, 0.19, 0.52, 8)), robeMat, pivot, 0, -0.26, 0);
+    const cuff = mesh(G('cuff', () => new THREE.CylinderGeometry(0.19, 0.2, 0.1, 8)), trimMat, pivot, 0, -0.5, 0);
     const lower = new THREE.Group(); lower.position.y = -0.52; pivot.add(lower);
-    mesh(new THREE.CylinderGeometry(0.12, 0.1, 0.48, 7), robeMat, lower, 0, -0.24, 0);
-    mesh(new THREE.SphereGeometry(0.12, 7, 6), skinMat, lower, 0, -0.5, 0);
+    mesh(G('armLower', () => new THREE.CylinderGeometry(0.12, 0.1, 0.48, 7)), robeMat, lower, 0, -0.24, 0);
+    // 护腕：力士镶金属，其余布护腕
+    mesh(G('brace', () => new THREE.CylinderGeometry(0.115, 0.115, 0.14, 8)),
+      style === 'brute' ? lam(0x8a7350, { emissive: 0x2e2416, emissiveIntensity: 0.3 }) : trimMat,
+      lower, 0, -0.4, 0);
+    mesh(G('hand', () => new THREE.SphereGeometry(0.12, 7, 6)), skinMat, lower, 0, -0.5, 0);
     const hand = new THREE.Group(); hand.position.y = -0.54; lower.add(hand);
-    return { pivot, lower, hand };
+    return { pivot, lower, hand, cuff };
   }
   const armL = makeArm(-1), armR = makeArm(1);
 
   function makeLeg(side) {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.24, -0.54, 0); body.add(pivot);
-    mesh(new THREE.CylinderGeometry(0.19, 0.16, 0.56, 7), lam(0x373b36), pivot, 0, -0.28, 0);
+    mesh(G('thigh', () => new THREE.CylinderGeometry(0.19, 0.16, 0.56, 8)), lam(0x373b36), pivot, 0, -0.28, 0);
     const shin = new THREE.Group(); shin.position.y = -0.56; pivot.add(shin);
-    mesh(new THREE.CylinderGeometry(0.15, 0.13, 0.5, 7), lam(0x2f3330), shin, 0, -0.25, 0);
-    mesh(new THREE.BoxGeometry(0.3, 0.14, 0.48), lam(0x2a2722), shin, 0, -0.52, 0.08);
+    mesh(G('shin', () => new THREE.CylinderGeometry(0.15, 0.13, 0.5, 8)), lam(0x2f3330), shin, 0, -0.25, 0);
+    // 靴筒 + 翘头履：古装层次，脚不投影
+    mesh(G('boot', () => new THREE.CylinderGeometry(0.16, 0.15, 0.2, 8)), darkRobe, shin, 0, -0.42, 0);
+    mesh(G('shoe', () => new THREE.BoxGeometry(0.3, 0.14, 0.5)), lam(0x2a2722), shin, 0, -0.52, 0.09, false);
+    mesh(G('shoeTip', () => new THREE.ConeGeometry(0.06, 0.16, 4)), trimMat, shin, 0, -0.49, 0.34, false).rotation.x = Math.PI / 2;
     return { pivot, shin };
   }
   const legL = makeLeg(-1), legR = makeLeg(1);
@@ -287,34 +363,40 @@ function textSprite(text, { color = '#f5e5b8', bg = 'rgba(16,26,21,.82)', size =
 
 export const HEROES = [
   {
-    id: 'shen', name: '沈砚', glyph: '沈', title: '青城派 · 剑客',
-    style: 'sword', weapon: 'sword', runSpeed: 9.2, jumpPower: 10.2, hp: 130, mp: 110, atk: 17,
-    colors: { robe: 0x2f6670, trim: 0xe2d5ab, skin: 0xe8c9a6, hair: 0x201c1a },
+    id: 'linghu', name: '令狐冲', glyph: '令', title: '华山派 · 剑客',
+    style: 'sword', weapon: 'sword', runSpeed: 9.4, jumpPower: 10.4, hp: 132, mp: 115, atk: 17,
+    attackRange: 3.5, attackColor: 0xbfe9ff, attackDuration: 0.40,
+    trait: '独孤九剑 · 剑气凌厉，攻守无双',
+    colors: { robe: 0x2f6670, trim: 0xe9dfc4, skin: 0xe8c9a6, hair: 0x201c1a },
     skills: [
-      { name: '剑气纵横', glyph: '剑', cd: 3.4, mp: 16, hint: '向前斩出一道凌厉剑气' },
-      { name: '万剑归宗', glyph: '宗', cd: 9.5, mp: 42, hint: '剑气四散，横扫周身群敌' },
+      { name: '破剑式', glyph: '破', cd: 3.4, mp: 16, hint: '一剑破敌，向前斩出凌厉剑气' },
+      { name: '总诀式', glyph: '诀', cd: 9.5, mp: 42, hint: '九剑归元，剑气四散横扫群敌' },
     ],
-    ultimate: { name: '天外飞仙', glyph: '仙', cost: 100, hint: '漫天剑影从天而降，斩尽身前一切' },
+    ultimate: { name: '独孤九剑 · 无招', glyph: '无', cost: 100, hint: '无招胜有招，漫天剑意自天而降' },
   },
   {
-    id: 'tie', name: '铁霸', glyph: '铁', title: '丐帮 · 力士',
-    style: 'brute', weapon: 'staff', runSpeed: 7.2, jumpPower: 12.4, hp: 190, mp: 80, atk: 22,
-    colors: { robe: 0x7a4c33, trim: 0xc7ab72, skin: 0xd9ae86, hair: 0x1d1916 },
+    id: 'xiaofeng', name: '萧峰', glyph: '萧', title: '丐帮 · 战神',
+    style: 'brute', weapon: 'staff', runSpeed: 7.4, jumpPower: 12.4, hp: 196, mp: 82, atk: 23,
+    attackRange: 4.0, attackColor: 0xffd08a, attackDuration: 0.52,
+    trait: '降龙十八掌 · 刚猛无俦，以一敌众',
+    colors: { robe: 0x7a4c33, trim: 0xd0b279, skin: 0xd9ae86, hair: 0x1d1916 },
     skills: [
-      { name: '横扫千军', glyph: '扫', cd: 4.2, mp: 15, hint: '棍风成环，震退周围敌人' },
-      { name: '醉仙崩山', glyph: '崩', cd: 10, mp: 38, hint: '重棍砸地，大范围击晕' },
+      { name: '亢龙有悔', glyph: '龙', cd: 4.2, mp: 15, hint: '掌风成环，震退周身敌人' },
+      { name: '打狗棒法', glyph: '棒', cd: 10, mp: 38, hint: '棒影如山，大范围击晕来敌' },
     ],
-    ultimate: { name: '降龙伏虎', glyph: '龙', cost: 100, hint: '地动山摇，震晕并碾压全场' },
+    ultimate: { name: '降龙十八掌 · 龙战于野', glyph: '掌', cost: 100, hint: '掌力摧城，震荡并碾压全场' },
   },
   {
-    id: 'liu', name: '柳青影', glyph: '柳', title: '落英门 · 刺客',
-    style: 'shadow', weapon: 'fan', runSpeed: 11.4, jumpPower: 9.6, hp: 100, mp: 130, atk: 14,
-    colors: { robe: 0x665383, trim: 0xd9cba6, skin: 0xf0d3b5, hair: 0x241d22 },
+    id: 'huangrong', name: '黄蓉', glyph: '黄', title: '桃花岛 · 奇门',
+    style: 'shadow', weapon: 'flute', runSpeed: 10.2, jumpPower: 11, hp: 136, mp: 132, atk: 16,
+    attackRange: 3.1, attackColor: 0xf3c9e8, attackDuration: 0.34,
+    trait: '玉箫剑法 · 身法如影，奇门多变',
+    colors: { robe: 0x9b5b78, trim: 0xe8d6b0, skin: 0xf0d3b5, hair: 0x241d22 },
     skills: [
-      { name: '袖中飞针', glyph: '针', cd: 2.8, mp: 12, hint: '五枚飞针追踪最近敌人' },
-      { name: '影舞九变', glyph: '影', cd: 7.5, mp: 30, hint: '化作残影穿过敌阵连斩' },
+      { name: '落英神剑掌', glyph: '英', cd: 2.8, mp: 12, hint: '落英纷飞，数道剑气追踪敌人' },
+      { name: '玉箫剑法', glyph: '箫', cd: 7.5, mp: 30, hint: '箫影穿花，化作残影连斩' },
     ],
-    ultimate: { name: '万花齐落', glyph: '花', cost: 100, hint: '落英如雨，十二次连击且身形不灭' },
+    ultimate: { name: '桃花岛 · 落英缤纷', glyph: '桃', cost: 100, hint: '漫天桃花十二连击，身形不灭' },
   },
 ];
 
@@ -328,16 +410,16 @@ export function createHeroRigs(scene) {
 }
 
 const ENEMY_TYPES = {
-  bandit: { name: '黑风寨喽啰', hp: 60, atk: 9, speed: 3.1, aggro: 17, xp: 22, coin: 12,
-    colors: { robe: 0x6a3d37, trim: 0xa58a63, skin: 0xd9b08c, hair: 0x1c1815 }, weapon: 'saber', scale: 0.96 },
-  monk: { name: '狂僧', hp: 95, atk: 12, speed: 3.4, aggro: 20, xp: 35, coin: 20,
-    colors: { robe: 0x6b5a42, trim: 0xb89a6b, skin: 0xdcb18d, hair: 0x2a211b }, weapon: 'staff', style: 'brute', scale: 1.05 },
-  boss: { name: '黑风寨主 · 萧烈', hp: 340, atk: 17, speed: 3.6, aggro: 26, xp: 180, coin: 120,
-    colors: { robe: 0x4a2630, trim: 0xc9a35a, skin: 0xd6a97f, hair: 0x181412 }, weapon: 'saber', style: 'brute', scale: 1.35 },
-  rogue: { name: '听雨谷刀客', hp: 115, atk: 12, speed: 3.6, aggro: 18, xp: 55, coin: 28,
-    colors: { robe: 0x4a4b73, trim: 0xb9b0d6, skin: 0xe1bc9c, hair: 0x1e1c26 }, weapon: 'saber', style: 'shadow', scale: 1 },
-  elite: { name: '落英门叛徒 · 白无咎', hp: 240, atk: 16, speed: 4.1, aggro: 24, xp: 140, coin: 90,
-    colors: { robe: 0x6b3b57, trim: 0xe0c9a0, skin: 0xe8c4a2, hair: 0xdcd5c8 }, weapon: 'fan', style: 'shadow', scale: 1.12 },
+  bandit: { name: '白驼山弟子', hp: 60, atk: 9, speed: 3.1, aggro: 17, xp: 22, coin: 12,
+    colors: { robe: 0x5c6b3f, trim: 0xb0a173, skin: 0xd9b08c, hair: 0x1c1815 }, weapon: 'saber', scale: 0.96 },
+  monk: { name: '狂僧 · 鸠摩智', hp: 95, atk: 12, speed: 3.4, aggro: 20, xp: 35, coin: 20,
+    colors: { robe: 0x9a6a35, trim: 0xd0b06b, skin: 0xdcb18d, hair: 0x2a211b }, weapon: 'staff', style: 'brute', scale: 1.05 },
+  boss: { name: '西毒 · 欧阳锋', hp: 360, atk: 18, speed: 3.6, aggro: 26, xp: 180, coin: 120,
+    colors: { robe: 0x4a2630, trim: 0xc9a35a, skin: 0xd6a97f, hair: 0x181412, weapon: 0x4d6b3a }, weapon: 'staff', style: 'brute', scale: 1.35 },
+  rogue: { name: '桃花岛弃徒', hp: 115, atk: 12, speed: 3.6, aggro: 18, xp: 55, coin: 28,
+    colors: { robe: 0x8b4e6b, trim: 0xd8c0d8, skin: 0xe1bc9c, hair: 0x1e1c26 }, weapon: 'saber', style: 'shadow', scale: 1 },
+  elite: { name: '梅超风 · 九阴白骨爪', hp: 240, atk: 16, speed: 4.1, aggro: 24, xp: 140, coin: 90,
+    colors: { robe: 0x6b3b57, trim: 0xe0c9a0, skin: 0xe8c4a2, hair: 0xdcd5c8 }, weapon: 'claw', style: 'shadow', scale: 1.12 },
 };
 
 function healthBar(color = 0xd9564a) {
@@ -496,6 +578,42 @@ export function createHerb(scene, spot) {
       g.rotation.y = t * 0.5;
       g.position.y = terrainHeight(spot.x, spot.z) + 0.1 + Math.sin(t * 2 + spot.x) * 0.1;
       glow.material.opacity = 0.35 + Math.sin(t * 3) * 0.15;
+    },
+  };
+}
+
+export function createChest(scene, spot) {
+  const rare = spot.tier === 'rare';
+  const g = new THREE.Group();
+  const wood = lam(rare ? 0x6b4326 : 0x7a5a38);
+  const metal = lam(rare ? 0xd8b45c : 0x9aa2a0, { emissive: rare ? 0x5a4118 : 0x1b2426, emissiveIntensity: 0.4 });
+  // 箱体与包角
+  mesh(new THREE.BoxGeometry(1.4, 0.85, 1.05), wood, g, 0, 0.45, 0);
+  for (const y of [0.08, 0.82]) mesh(new THREE.BoxGeometry(1.46, 0.09, 1.11), metal, g, 0, y, 0);
+  for (const x of [-0.66, 0.66]) mesh(new THREE.BoxGeometry(0.09, 0.9, 1.12), metal, g, x, 0.45, 0);
+  // 可掀开的箱盖（以后沿为轴）
+  const lid = new THREE.Group(); lid.position.set(0, 0.88, -0.52); g.add(lid);
+  mesh(new THREE.BoxGeometry(1.46, 0.22, 1.12), wood, lid, 0, 0.1, 0.52);
+  mesh(new THREE.BoxGeometry(1.5, 0.08, 1.16), metal, lid, 0, 0.22, 0.52);
+  const lock = mesh(new THREE.BoxGeometry(0.24, 0.3, 0.1), metal, g, 0, 0.6, 0.58);
+  // 光晕：提示可开启
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    color: rare ? 0xffd98a : 0xa8e6c0, transparent: true, opacity: 0.55, depthTest: false,
+  }));
+  glow.scale.set(rare ? 2.8 : 2.2, rare ? 2.8 : 2.2, 1); glow.position.y = 0.9; g.add(glow);
+  g.position.set(spot.x, terrainHeight(spot.x, spot.z), spot.z);
+  scene.add(g);
+  return {
+    id: spot.id, x: spot.x, z: spot.z, tier: spot.tier, group: g, opened: false, glow,
+    open() {
+      if (this.opened) return;
+      this.opened = true;
+      lid.rotation.x = -1.25; lock.visible = false; glow.visible = false;
+    },
+    update(t) {
+      if (this.opened) return;
+      g.position.y = terrainHeight(spot.x, spot.z) + 0.06 + Math.sin(t * 2 + spot.x) * 0.07;
+      glow.material.opacity = 0.4 + Math.sin(t * 3 + spot.z) * 0.18;
     },
   };
 }
